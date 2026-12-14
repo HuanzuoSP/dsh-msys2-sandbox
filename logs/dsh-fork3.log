@@ -1,0 +1,65 @@
+DSHWINPID create winpid=9800 cygpid=1110 status=0x0 sd=capability
+DSHWINPID create winpid=44700 cygpid=1111 status=0x0 sd=capability
+DSHWINPID query winpid=44700 status=0x0
+DSHFORK parent winpid=44700 child_pid=1111
+DSHWINPID create winpid=26000 cygpid=1111 status=0x0 sd=capability
+DSHWINPID create winpid=9880 cygpid=1112 status=0x0 sd=capability
+DSHWINPID query winpid=9880 status=0x0
+DSHFORK parent winpid=9880 child_pid=1112
+DSHWINPID create winpid=46876 cygpid=1112 status=0x0 sd=capability
+DSHWINPID create winpid=22376 cygpid=1113 status=0x0 sd=capability
+DSHWINPID query winpid=22376 status=0x0
+DSHFORK parent winpid=22376 child_pid=1113
+DSHWINPID create winpid=27048 cygpid=1113 status=0x0 sd=capability
+DSHWINPID create winpid=43520 cygpid=1114 status=0x0 sd=capability
+DSHWINPID query winpid=43520 status=0x0
+DSHFORK parent winpid=43520 child_pid=1114
+DSHWINPID create winpid=47048 cygpid=1114 status=0x0 sd=capability
+DSHWINPID query winpid=9800 status=0x0
+DSHWINPID create winpid=31040 cygpid=331 status=0x0 sd=capability
+DSHFORK spawned winpid=29788
+DSHWINPID create winpid=29788 cygpid=332 status=0x0 sd=capability
+DSHCHILD enter winpid=29788
+DSHWINPID query winpid=29788 status=0x0
+DSHFORK parent winpid=29788 child_pid=332
+DSHCHILD fixups-ok winpid=29788
+DSHWINPID create winpid=28216 cygpid=332 status=0x0 sd=capability
+DSHFORK spawned winpid=27516
+DSHWINPID create winpid=27516 cygpid=333 status=0x0 sd=capability
+DSHCHILD enter winpid=27516
+DSHWINPID query winpid=27516 status=0x0
+DSHFORK parent winpid=27516 child_pid=333
+DSHCHILD fixups-ok winpid=27516
+DSHWINPID create winpid=30704 cygpid=333 status=0x0 sd=capability
+DSHFORK spawned winpid=35376
+DSHWINPID create winpid=35376 cygpid=334 status=0x0 sd=capability
+DSHCHILD enter winpid=35376
+DSHWINPID query winpid=35376 status=0x0
+DSHFORK parent winpid=35376 child_pid=334
+DSHCHILD fixups-ok winpid=35376
+DSHWINPID create winpid=26280 cygpid=334 status=0x0 sd=capability
+DSHFORK spawned winpid=23532
+DSHWINPID create winpid=23532 cygpid=335 status=0x0 sd=capability
+DSHCHILD enter winpid=23532
+DSHWINPID query winpid=23532 status=0x0
+DSHFORK parent winpid=23532 child_pid=335
+DSHCHILD fixups-ok winpid=23532
+DSHWINPID create winpid=45064 cygpid=335 status=0x0 sd=capability
+DSHWINPID query winpid=31040 status=0x0
+DSHWINPID create winpid=19188 cygpid=150 status=0x0 sd=capability
+DSHFORK spawned winpid=33380
+DSHWINPID create winpid=33380 cygpid=151 status=0x0 sd=capability
+DSHCHILD enter winpid=33380
+DSHWINPID query winpid=33380 status=0x0
+DSHFORK parent winpid=33380 child_pid=151
+DSHFORK resumed child=151
+DSHCHILD fixups-ok winpid=33380
+DSHWINPID create winpid=35392 cygpid=151 status=0x0 sd=capability
+DSHFORK spawned winpid=46288
+DSHWINPID create winpid=46288 cygpid=152 status=0x0 sd=capability
+DSHCHILD enter winpid=46288
+DSHWINPID query winpid=46288 status=0x0
+DSHFORK parent winpid=46288 child_pid=152
+DSHFORK resumed child=152
+DSHCHILD fixups-ok winpid=46288
+DSHWINPID create winpid=46632 cygpid=152 status=0x0 sd=capability

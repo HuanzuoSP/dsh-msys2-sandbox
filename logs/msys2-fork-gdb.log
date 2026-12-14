@@ -1,0 +1,14 @@
+Catchpoint 1 (fork)
+Signal        Stop	Print	Pass to program	Description
+SIGSEGV       Yes	Yes	Yes		Segmentation fault
+❌️ Not killed.
+Continuing.
+⚠️ warning: Error inserting catchpoint 1: Your system does not support this type
+of catchpoint.
+[Thread 45752.0x7c7c (id 7) exited with code 0]
+[Thread 45752.0xa364 (id 3) exited with code 0]
+[Thread 45752.0x9fa8 (id 2) exited with code 0]
+[Thread 45752.0x25ec (id 1) exited with code 254]
+[Thread 45752.0x8534 (id 4) exited with code 254]
+[Thread 45752.0x659c (id 6) exited with code 254]
+[Inferior 1 (process 45752) exited with code 0376]

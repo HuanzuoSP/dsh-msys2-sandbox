@@ -1,0 +1,1078 @@
+diff --git a/packages/sandbox/sandbox-local/src/index.ts b/packages/sandbox/sandbox-local/src/index.ts
+index 48e24131..32bdbaab 100644
+--- a/packages/sandbox/sandbox-local/src/index.ts
++++ b/packages/sandbox/sandbox-local/src/index.ts
+@@ -389,12 +389,16 @@ export class LocalSandboxProvider extends SandboxProvider {
+    */
+   private windowsAclRunnerArgv(policy: SandboxPolicy): string[] {
+     const sessionId = policy.sessionId
++    const namespaceArgs = policy.privateNamespaceProvider === undefined
++      ? []
++      : ['--private-namespace-provider', policy.privateNamespaceProvider]
+     if (sessionId === undefined || policy.mode === 'read-only') {
+       return [
+         ...this.windowsAclRunnerInvocation(),
+         '--workspace', policy.workspaceRoot,
+         '--temp', tmpdir(),
+         '--mode', policy.mode,
++        ...namespaceArgs,
+       ]
+     }
+     const temp = this.materializeAclGrant(sessionId, policy.workspaceRoot)
+@@ -405,6 +409,7 @@ export class LocalSandboxProvider extends SandboxProvider {
+       '--mode', policy.mode,
+       '--write-sid', workspaceWriteSid(policy.workspaceRoot),
+       '--temp-write-sid', temp.writeSid,
++      ...namespaceArgs,
+     ]
+   }
+ 
+diff --git a/packages/sandbox/sandbox-local/tests/local.spec.ts b/packages/sandbox/sandbox-local/tests/local.spec.ts
+index 7bd3e473..1dbce778 100644
+--- a/packages/sandbox/sandbox-local/tests/local.spec.ts
++++ b/packages/sandbox/sandbox-local/tests/local.spec.ts
+@@ -446,6 +446,20 @@ describe('the windows-acl probe (runner invocation contract)', () => {
+     expect(confined.runnerFailureRules).toEqual([{ allowedExitCodes: [127], fatalSignatures: ['windows-acl-run: '] }])
+   })
+ 
++  it('forwards a private namespace provider request only to the Windows ACL runner', async () => {
++    const { ctx, sandbox } = await setup({}, {
++      chain: ['windows-acl'],
++      windowsAclRunnerArgs: ['node', 'windows-acl-runner.js'],
++    })
++    const regular = await sandbox.confine(['bash.exe'], RO)
++    const requested = await sandbox.confine(['bash.exe'], { ...RO, privateNamespaceProvider: 'dsh-test-provider' })
++    expect(regular.argv).not.toContain('--private-namespace-provider')
++    expect(requested.argv).toContain('--private-namespace-provider')
++    expect(requested.argv[requested.argv.indexOf('--private-namespace-provider') + 1]).toBe('dsh-test-provider')
++    expect(requested.argv.indexOf('--private-namespace-provider')).toBeLessThan(requested.argv.indexOf('--'))
++    await ctx.fiber.dispose()
++  })
++
+   it('reads a failing probe as unusable and walks to the next rung', async () => {
+     const probeWindowsAcl = vi.fn(() => false)
+     const { sandbox } = await setup({}, { chain: ['windows-acl', 'bwrap'], probeWindowsAcl, probeBwrap: () => true })
+diff --git a/packages/sandbox/sandbox-windows-acl/README.md b/packages/sandbox/sandbox-windows-acl/README.md
+index 732ca20a..55739d9e 100644
+--- a/packages/sandbox/sandbox-windows-acl/README.md
++++ b/packages/sandbox/sandbox-windows-acl/README.md
+@@ -35,6 +35,10 @@ Choose it for Windows compositions that confine subprocess file effects under `r
+ 
+ `AclSandbox` spawns a confined child with captured stdio (or inherited stdio for runner-style use). It requires an explicit private temp directory, or `tempDir: null` to disable temp writes — the ambient temp root is never an implicit grant.
+ 
++Set `privateNamespace` to a `PrivateNamespaceProvider` (or name one with `--private-namespace-provider <specifier>` on the runner) only when the child runtime consumes a private object namespace. The provider describes the capability SID, namespace SDDL, and child environment; the sandbox materializes the namespace, adds the capability SID to the restricted token, inherits the root handle into the child, and expands `{handle}` in the environment entries. The option is disabled by default and does not change other Windows child processes. `dsh-sandbox-local` carries this per-call request as `privateNamespaceProvider` on `SandboxPolicy` and translates it to the runner switch. The MSYS2 provider ships with the `dsh-bash-ucrt64` plugin (`msys2-namespace.mjs`).
++
++Namespace SID generation currently requires the caller's user SID to use the standard `S-1-5-21-…-RID` domain form. Other account SID forms fail closed during sandbox initialization.
++
+ ```ts
+ import { mkdtempSync, rmSync } from 'node:fs'
+ import { tmpdir } from 'node:os'
+@@ -99,7 +103,7 @@ The caller's token is duplicated into a `WRITE_RESTRICTED` token whose restricti
+ 
+ ### Modes and token lists
+ 
+-`workspace-write` (logon SID, Everyone, workspace SID, temp SID) grants the workspace and the session's private temp subdirectory separate Write grants; `read-only` (logon SID, Everyone — no write SID) grants none. Both modes spawn a Low-integrity token, and only labeled directories stay writable for it. The keep-alive group (logon SID + Everyone) is present in both modes: without it, early DLL initialization dies with `0xC0000142` and CNG crashes pwsh with `0xE0434352`. The write SID stays out of the read-only list on purpose: the standing workspace grant from an earlier workspace-write period remains inert because the write-restricted pass-2 check grants only what the restricting list carries, while the standing security descriptor edit keeps a re-upgrade free of re-propagation.
++`workspace-write` (logon SID, Everyone, workspace SID, temp SID) grants the workspace and the session's private temp subdirectory separate Write grants; `read-only` (logon SID, Everyone — no filesystem write SID) grants none. When a `privateNamespaceProvider` is configured, both lists also include the separate namespace capability SID; it grants access only to that private object namespace, not filesystem writes. Both modes spawn a Low-integrity token, and only labeled directories stay writable for it. The keep-alive group (logon SID + Everyone) is present in both modes: without it, early DLL initialization dies with `0xC0000142` and CNG crashes pwsh with `0xE0434352`. The workspace write SID stays out of the read-only list on purpose: a standing workspace grant from an earlier workspace-write period remains inert because the write-restricted pass-2 check grants only what the restricting list carries, while the standing security descriptor edit keeps a re-upgrade free of re-propagation.
+ 
+ NUL writes are ambient, not granted: the device DACL grants Everyone read+write+execute (`0x1201BF`), so openers whose mask fits it (cmd `> NUL`, node `\\.\NUL`) can write it in both modes. `Set-Content NUL` fails in both modes (a PowerShell/.NET-layer effect, not the device DACL), while PowerShell's `> $null` redirection keeps working.
+ 
+@@ -190,6 +194,7 @@ These limits define when the backend is a poor fit or needs special operational
+ - **Wide-directory and FAT-volume warnings are deferred; the FAT-class residue is unverified** — the UI-side warnings are not implemented, a FAT volume as a grant root fails loudly, and a FAT-class target outside the granted roots stores no security descriptor; its effective integrity label is assigned by the system rather than recorded on the object, so the label layer's behavior there is untested. FAT stays legacy residue.
+ - **The bundled diagnosis skill needs an unconfined caller** — both the classification and the repairs read or write security descriptors a confined child cannot reach, so the session must escalate that one call; with no approval channel the escalation fails closed and the path stays undiagnosed.
+ - **PowerShell language mode differs by confined mode** — under `read-only`, PowerShell cannot create its AppLocker probe files in temp and conservatively starts in ConstrainedLanguage (`Add-Type`, non-core .NET static calls, COM, and reflection fail); the shipped `workspace-write` path lets the probe complete, so pwsh stays in FullLanguage unless host-wide WDAC/AppLocker policy says otherwise, while a direct `AclSandbox` with `tempDir: null` has no such guarantee. This split is PowerShell startup behavior, not part of the ACL write boundary.
++- **MSYS2 requires a matching runtime patch** — `privateNamespace` only supplies the isolated namespace and handle. MSYS2 must use a runtime patched to resolve its shared-object directories relative to that handle; an unpatched runtime still targets the global object namespace and fails under a restricted token.
+ 
+ <a id="dev-note"></a>
+ ### Dev Note
+diff --git a/packages/sandbox/sandbox-windows-acl/README.zh.md b/packages/sandbox/sandbox-windows-acl/README.zh.md
+index ad9de706..bcf6ce36 100644
+--- a/packages/sandbox/sandbox-windows-acl/README.zh.md
++++ b/packages/sandbox/sandbox-windows-acl/README.zh.md
+@@ -35,6 +35,10 @@ kind: "package-library"
+ 
+ `AclSandbox` 以捕获 stdio 的方式 spawn 受限子进程（runner 风格使用可用继承 stdio）。它要求显式提供私有临时目录，或用 `tempDir: null` 禁用临时写入——环境临时根目录绝不会被隐式授权。
+ 
++只有在子运行时需要私有对象命名空间时才设置 `privateNamespace`（`PrivateNamespaceProvider`），或让 runner 用 `--private-namespace-provider <specifier>` 指定模块。Provider 只描述 capability SID、命名空间 SDDL 与子进程环境；沙箱负责创建命名空间、把 capability SID 加入受限令牌、把根句柄继承给子进程，并展开环境条目里的 `{handle}`。此选项默认关闭，不改变其他 Windows 子进程。`dsh-sandbox-local` 通过每次调用的 `SandboxPolicy.privateNamespaceProvider` 传递请求并转换为 runner 参数。MSYS2 的 provider 随 `dsh-bash-ucrt64` 插件发布（`msys2-namespace.mjs`）。
++
++目前命名空间 SID 的生成要求调用方用户 SID 使用标准的 `S-1-5-21-…-RID` 域格式。其他账户 SID 格式会在沙箱初始化时拒绝启动，不会降级放宽。
++
+ ```ts
+ import { mkdtempSync, rmSync } from 'node:fs'
+ import { tmpdir } from 'node:os'
+@@ -101,7 +105,7 @@ rmSync(tempDir, { recursive: true, force: true })
+ 
+ ### 模式与令牌列表
+ 
+-`workspace-write`（登录 SID、Everyone、工作区 SID、临时 SID）为工作区与会话的私有临时子目录分别授予 Write；`read-only`（登录 SID、Everyone——不含写入 SID）不授予任何内容。两种模式都 spawn 降级为 Low 完整性的令牌，对它而言只有被标记 Low 的目录保持可写。保活组（登录 SID + Everyone）在两种模式下都存在：没有它，早期 DLL 初始化会以 `0xC0000142` 死亡、CNG 会让 pwsh 以 `0xE0434352` 崩溃。写入 SID 有意留在 read-only 列表之外：先前 workspace-write 时期留下的常驻授权 ACE 仍然失效，因为 write-restricted 的 pass-2 检查只授予 restricting 列表所携带的内容，而常驻安全描述符改动让重新升级免于重新传播。
++`workspace-write`（登录 SID、Everyone、工作区 SID、临时 SID）为工作区与会话的私有临时子目录分别授予 Write；`read-only`（登录 SID、Everyone——不含文件系统写入 SID）不授予任何文件系统写入能力。配置了 `privateNamespaceProvider` 时，两种列表还会加入独立的 namespace capability SID；它只允许访问该私有对象命名空间，不授予文件系统写入。两种模式都 spawn 降级为 Low 完整性的令牌，对它而言只有被标记 Low 的目录保持可写。保活组（登录 SID + Everyone）在两种模式下都存在：没有它，早期 DLL 初始化会以 `0xC0000142` 死亡、CNG 会让 pwsh 以 `0xE0434352` 崩溃。工作区写入 SID 有意留在 read-only 列表之外：先前 workspace-write 时期留下的常驻授权 ACE 仍然失效，因为 write-restricted 的 pass-2 检查只授予 restricting 列表所携带的内容，而常驻安全描述符改动让重新升级免于重新传播。
+ 
+ NUL 写入是环境性的、不是被授权的：设备 DACL 授予 Everyone 读+写+执行（`0x1201BF`），因此访问掩码落在其内的打开者（cmd 的 `> NUL`、node 的 `\\.\NUL`）在两种模式下都能写。`Set-Content NUL` 在两种模式下都失败（PowerShell/.NET 层效应，非设备 DACL 所致），而 PowerShell 的 `> $null` 重定向不受影响。
+ 
+@@ -192,6 +196,7 @@ Windows 上多一个目录条目：技能描述随目录进入上下文，正文
+ - **宽目录与 FAT 卷警告已推迟；FAT 类残留未经验证。** UI 侧警告尚未实现，FAT 卷作为授权根会大声失败，而授权根之外的 FAT 类目标不存储安全描述符；其有效完整性标签由系统分配而非记录在对象上，因此标签层在该处的行为未经测试。FAT 仍被视为遗留残留。
+ - **随包发布的诊断技能需要不受限的调用者。** 无论分类还是修复，都要读写受限子进程够不到的安全描述符，因此会话必须为那一次调用升权；没有审批通道时升权 fail-closed，该路径保持未诊断。
+ - **PowerShell 语言模式因受限模式而异。** 在 `read-only` 下，PowerShell 无法在临时目录中创建 AppLocker 探针文件，因此会保守地以 ConstrainedLanguage 启动（`Add-Type`、非核心 .NET 静态调用、COM 与反射失败）；交付的 `workspace-write` 路径可让探针完成，因此除非主机范围的 WDAC/AppLocker 策略另有规定，否则 pwsh 保持 FullLanguage，而直接使用 `AclSandbox` 并配置 `tempDir: null` 时则没有这一保证。这一区别属于 PowerShell 启动行为，不是 ACL 写入边界的一部分。
++- **MSYS2 需要对应的运行时补丁。** `privateNamespace` 只负责提供隔离命名空间与句柄；MSYS2 必须使用相应补丁把共享对象目录解析到该句柄下。未打补丁的运行时仍访问全局对象命名空间，并在受限令牌下失败。
+ 
+ <a id="dev-note"></a>
+ ### 开发备注
+diff --git a/packages/sandbox/sandbox-windows-acl/src/ffi.ts b/packages/sandbox/sandbox-windows-acl/src/ffi.ts
+index 5ef39a45..7531621a 100644
+--- a/packages/sandbox/sandbox-windows-acl/src/ffi.ts
++++ b/packages/sandbox/sandbox-windows-acl/src/ffi.ts
+@@ -82,7 +82,28 @@ export interface Win32Bindings extends Win32ProcessBindings {
+     descriptor: NativePtr,
+   ): number
+   getTempPathW(length: number, buffer: Buffer): number
+-  setEnvironmentVariableW(name: string, value: string): number
++  setEnvironmentVariableW(name: string, value: string | null): number
++  createBoundaryDescriptorW(name: string, flags: number): NativePtr
++  addSidToBoundaryDescriptor(boundaryDescriptor: NativePtr, sid: NativePtr): number
++  deleteBoundaryDescriptor(boundaryDescriptor: NativePtr): void
++  createPrivateNamespaceW(attributes: NativePtr, boundaryDescriptor: NativePtr, alias: string): NativePtr
++  closePrivateNamespace(namespace: NativePtr, flags: number): number
++  getCurrentProcess(): NativePtr
++  duplicateHandle(
++    sourceProcess: NativePtr,
++    source: NativePtr,
++    targetProcess: NativePtr,
++    target: NativePtr,
++    desiredAccess: number,
++    inherit: number,
++    options: number,
++  ): number
++  convertStringSecurityDescriptorToSecurityDescriptorW(
++    descriptor: string,
++    revision: number,
++    securityDescriptor: NativePtr,
++    size: null,
++  ): number
+   setConsoleCtrlHandler(handler: null, add: number): number
+   createFileW(
+     fileName: string,
+@@ -129,6 +150,15 @@ export function encodeUint32(slot: NativePtr, value: number): void {
+   requireKoffi().encode(slot, 'uint32', value)
+ }
+ 
++/**
++ * Store a native pointer in an allocated pointer slot.
++ * @param slot - pointer-sized slot allocated by {@link allocPtrSlot}.
++ * @param value - pointer to store.
++ */
++export function encodePtr(slot: NativePtr, value: NativePtr): void {
++  requireKoffi().encode(slot, ffiTypes().PVOID, value)
++}
++
+ /**
+  * Return a Koffi pointer's numeric address for struct packing.
+  * @param ptr - native pointer.
+@@ -147,6 +177,23 @@ export function allocBytes(length: number): NativePtr {
+   return requireKoffi().alloc('uint8', length) as NativePtr
+ }
+ 
++/**
++ * Copy bytes into native memory allocated with {@link allocBytes}.
++ * @param destination - native byte allocation.
++ * @param bytes - bytes to copy.
++ */
++export function encodeBytes(destination: NativePtr, bytes: Buffer): void {
++  requireKoffi().encode(destination, 'uint8', bytes, bytes.length)
++}
++
++/**
++ * Free native memory allocated through this module.
++ * @param allocation - Koffi-owned allocation.
++ */
++export function freeAllocation(allocation: NativePtr): void {
++  requireKoffi().free(allocation)
++}
++
+ /**
+  * Allocate one zeroed x64 OVERLAPPED record.
+  * @returns allocated pointer.
+@@ -264,6 +311,19 @@ function bindings(): Win32Bindings {
+     ]),
+     getTempPathW: bind(kernel32, 'GetTempPathW', 'uint32', ['uint32', PVOID]),
+     setEnvironmentVariableW: bind(kernel32, 'SetEnvironmentVariableW', 'int', ['str16', 'str16']),
++    createBoundaryDescriptorW: bind(kernel32, 'CreateBoundaryDescriptorW', PVOID, ['str16', 'uint32']),
++    addSidToBoundaryDescriptor: bind(kernel32, 'AddSIDToBoundaryDescriptor', 'int', [PPVOID, PVOID]),
++    deleteBoundaryDescriptor: bind(kernel32, 'DeleteBoundaryDescriptor', 'void', [PVOID]),
++    createPrivateNamespaceW: bind(kernel32, 'CreatePrivateNamespaceW', PVOID, [PVOID, PVOID, 'str16']),
++    closePrivateNamespace: bind(kernel32, 'ClosePrivateNamespace', 'int', [PVOID, 'uint32']),
++    getCurrentProcess: bind(kernel32, 'GetCurrentProcess', PVOID, []),
++    duplicateHandle: bind(kernel32, 'DuplicateHandle', 'int', [PVOID, PVOID, PVOID, PPVOID, 'uint32', 'int', 'uint32']),
++    convertStringSecurityDescriptorToSecurityDescriptorW: bind(
++      advapi32,
++      'ConvertStringSecurityDescriptorToSecurityDescriptorW',
++      'int',
++      ['str16', 'uint32', PPVOID, PVOID],
++    ),
+     setConsoleCtrlHandler: bind(kernel32, 'SetConsoleCtrlHandler', 'int', [PVOID, 'int']),
+     createFileW: bind(kernel32, 'CreateFileW', PVOID, [
+       'str16', 'uint32', 'uint32', PVOID, 'uint32', 'uint32', PVOID,
+diff --git a/packages/sandbox/sandbox-windows-acl/src/index.ts b/packages/sandbox/sandbox-windows-acl/src/index.ts
+index 2af0d2d6..241fb4c8 100644
+--- a/packages/sandbox/sandbox-windows-acl/src/index.ts
++++ b/packages/sandbox/sandbox-windows-acl/src/index.ts
+@@ -48,14 +48,18 @@ import { resolve } from 'node:path'
+ import { Win32Error } from '@deepseek-ai/dsh-win32-process'
+ 
+ import { grantWrite, revokeWrite } from './acl.ts'
+-import { allocPtrSlot, decodePtr, isNullPtr, throwLastError, win32 } from './ffi.ts'
++import { allocPtrSlot, decodePtr, isNullPtr, throwLastError, throwWin32, win32 } from './ffi.ts'
+ import type { NativePtr, Win32Bindings } from './ffi.ts'
+ import { assertPrivateTempDisjoint } from './path-boundary.ts'
++import { createPrivateNamespace } from './private-namespace.ts'
++import type { PrivateNamespace, PrivateNamespaceProvider } from './private-namespace.ts'
+ import { drainPipe, spawnSandboxed, spawnSandboxedInherited, waitForExit } from './spawn.ts'
+ import { createRestrictedToken, findLogonSid, makeWellKnownSid, openCurrentProcessToken, restrictTokenIntegrity, setTokenDefaultDaclGrant } from './token.ts'
+ import * as abi from './win32-abi.ts'
+ 
+ export { AclWriteGrant } from './grant.ts'
++export { createPrivateNamespace, PrivateNamespace } from './private-namespace.ts'
++export type { PrivateNamespaceDescriptionInput, PrivateNamespaceProvider, PrivateNamespaceSpec } from './private-namespace.ts'
+ export { assertTempRootOutsideWorkspace, isTempRootInsideWorkspace } from './path-boundary.ts'
+ export { tempWriteSid, workspaceWriteSid } from './workspace-sid.ts'
+ export { ACL_DIAGNOSIS_SKILL, registerAclDiagnosisSkill } from './acl-skill.ts'
+@@ -99,6 +103,12 @@ export interface AclSandboxOptions {
+    * the caller holds the grants for its own lifetime and revokes them.
+    */
+   manageDacls?: boolean
++  /**
++   * Optional private object namespace provider. When set, `init()` creates
++   * one namespace, adds its capability SID to the restricting list, and
++   * injects the provider's environment and handles for the confined child.
++   */
++  privateNamespace?: PrivateNamespaceProvider
+ }
+ 
+ /** Per-spawn options: the program, its argv/cwd, and the stdio shape. */
+@@ -171,11 +181,13 @@ export class AclSandbox {
+   readonly mode: 'read-only' | 'workspace-write'
+   private readonly tempDirOption: string | null | undefined
+   private readonly manageDacls: boolean
++  private readonly privateNamespaceProvider: PrivateNamespaceProvider | undefined
+   private tempDirResolved: string | null | undefined
+   private api: Win32Bindings | undefined
+   private token: NativePtr | undefined
+   private writeSidPtr: NativePtr | undefined
+   private tempWriteSidPtr: NativePtr | undefined
++  private namespace: PrivateNamespace | undefined
+   /** The well-known/logon SID allocations init() makes; freed by dispose() alongside the write SIDs. */
+   private sidAllocations: NativePtr[] = []
+   private grantedPaths: Array<{ path: string; sidPtr: NativePtr }> = []
+@@ -183,6 +195,7 @@ export class AclSandbox {
+   constructor(options: AclSandboxOptions) {
+     this.mode = options.mode
+     this.manageDacls = options.manageDacls ?? true
++    this.privateNamespaceProvider = options.privateNamespace
+     this.writableDirs = options.writableDirs.map((directory) => {
+       const absolute = resolve(directory)
+       if (!existsSync(absolute) || !statSync(absolute).isDirectory()) {
+@@ -281,11 +294,15 @@ export class AclSandbox {
+       }
+       const logonSid = findLogonSid(api, currentToken)
+       this.sidAllocations.push(logonSid)
++      if (this.privateNamespaceProvider !== undefined) {
++        this.namespace = createPrivateNamespace(api, currentToken, logonSid, this.privateNamespaceProvider)
++      }
+       const writeSids = [this.writeSidPtr, this.tempWriteSidPtr].filter((sid): sid is NativePtr => sid !== undefined)
+       restrictedToken = createRestrictedToken(
+         api, currentToken, logonSid, writeSids,
+         { world: worldSid },
+         this.mode,
++        this.namespace === undefined ? [] : [this.namespace.sid],
+       )
+       restrictTokenIntegrity(api, restrictedToken, lowLabelSid)
+       this.token = restrictedToken
+@@ -317,6 +334,13 @@ export class AclSandbox {
+       if (restrictedToken !== undefined && api.closeHandle(restrictedToken) === 0) {
+         cleanupFailures.push(new Win32Error('CloseHandle', api.getLastError(), 'restricted token after init failure'))
+       }
++      if (this.namespace !== undefined) {
++        try {
++          this.namespace.destroy(api)
++        } catch (cleanupError) {
++          cleanupFailures.push(cleanupError)
++        }
++      }
+       for (const grant of this.grantedPaths) {
+         try {
+           revokeWrite(api, grant.path, grant.sidPtr)
+@@ -333,6 +357,7 @@ export class AclSandbox {
+       this.token = undefined
+       this.writeSidPtr = undefined
+       this.tempWriteSidPtr = undefined
++      this.namespace = undefined
+       this.tempDirResolved = undefined
+       this.grantedPaths = []
+       if (cleanupFailures.length > 0) {
+@@ -364,12 +389,39 @@ export class AclSandbox {
+     }
+     const args = options.args ?? []
+     const cwd = options.cwd ?? process.cwd()
++    const namespace = this.namespace
++    const additionalHandles = namespace === undefined ? [] : [...namespace.handles]
++    const namespaceEnvironment = namespace === undefined ? [] : namespace.environment
++    const previousNamespaceEnvironment = namespaceEnvironment.map(([name]) => [name, process.env[name] ?? null] as const)
++    const restoreNamespaceEnvironment = (): void => {
++      if (namespace === undefined) return
++      for (const [name, value] of previousNamespaceEnvironment) {
++        if (api.setEnvironmentVariableW(name, value) === 0) {
++          process.stderr.write(`dsh-sandbox-windows-acl: failed to restore ${name} (Win32 ${api.getLastError()})\n`)
++        }
++      }
++    }
++    if (namespace !== undefined) {
++      for (const [name, value] of namespaceEnvironment) {
++        if (api.setEnvironmentVariableW(name, value) === 0) {
++          const win32Code = api.getLastError()
++          restoreNamespaceEnvironment()
++          throwWin32(api, 'SetEnvironmentVariableW', win32Code, name)
++        }
++      }
++    }
+ 
+     if (options.stdio === 'inherit') {
+-      const native = spawnSandboxedInherited(api, token, {
+-        command: options.command, args, cwd,
+-        ...options.controlFileDescriptor === undefined ? {} : { controlFileDescriptor: options.controlFileDescriptor },
+-      })
++      let native: ReturnType<typeof spawnSandboxedInherited>
++      try {
++        native = spawnSandboxedInherited(api, token, {
++          command: options.command, args, cwd,
++          ...options.controlFileDescriptor === undefined ? {} : { controlFileDescriptor: options.controlFileDescriptor },
++          ...additionalHandles.length === 0 ? {} : { additionalHandles },
++        })
++      } finally {
++        restoreNamespaceEnvironment()
++      }
+       let exitCodePromise: Promise<number> | undefined
+       return {
+         pid: native.pid,
+@@ -382,7 +434,15 @@ export class AclSandbox {
+       }
+     }
+ 
+-    const native = spawnSandboxed(api, token, { command: options.command, args, cwd })
++    let native: ReturnType<typeof spawnSandboxed>
++    try {
++      native = spawnSandboxed(api, token, {
++        command: options.command, args, cwd,
++        ...additionalHandles.length === 0 ? {} : { additionalHandles },
++      })
++    } finally {
++      restoreNamespaceEnvironment()
++    }
+     const stdout = drainPipe(api, native.stdoutRead)
+     const stderr = drainPipe(api, native.stderrRead)
+     // waitForExit is deliberately NOT started here: WaitForSingleObject blocks
+@@ -432,6 +492,13 @@ export class AclSandbox {
+         failures.push(error)
+       }
+     }
++    if (this.namespace !== undefined) {
++      try {
++        this.namespace.destroy(api)
++      } catch (error) {
++        failures.push(error)
++      }
++    }
+     for (const sidPtr of this.sidAllocations.splice(0)) {
+       freeSidBestEffort(api, sidPtr, 'init SID allocation', failures)
+     }
+@@ -439,6 +506,7 @@ export class AclSandbox {
+     this.token = undefined
+     this.writeSidPtr = undefined
+     this.tempWriteSidPtr = undefined
++    this.namespace = undefined
+     this.grantedPaths = []
+     if (failures.length > 0) {
+       throw new AggregateError(failures, `AclSandbox dispose completed with ${failures.length} cleanup failure(s)`)
+diff --git a/packages/sandbox/sandbox-windows-acl/src/private-namespace.ts b/packages/sandbox/sandbox-windows-acl/src/private-namespace.ts
+new file mode 100644
+index 00000000..c409dd48
+--- /dev/null
++++ b/packages/sandbox/sandbox-windows-acl/src/private-namespace.ts
+@@ -0,0 +1,243 @@
++/**
++ * Generic private object namespace materialization plus the provider seam the
++ * sandbox exposes to plugins. The core owns every native allocation; a
++ * provider only describes policy (capability SID text, SDDL, child
++ * environment), so a provider module needs no FFI and no native libraries.
++ *
++ * Ownership: `createPrivateNamespace()` allocates the SID, boundary
++ * descriptor, security descriptor, namespace handle, and the inheritable
++ * duplicate; `PrivateNamespace.destroy()` releases all of them exactly once.
++ * The core never closes a provider-owned resource because providers own none.
++ * @module @deepseek-ai/dsh-sandbox-windows-acl/private-namespace
++ */
++
++import { randomUUID } from 'node:crypto'
++
++import { allocBytes, allocPtrSlot, allocUint32, decodePtr, decodePtrAt, decodeUint8At, decodeUint32, decodeUint32At, encodeBytes, encodePtr, freeAllocation, isInvalidHandle, isNullPtr, ptrAddress, throwLastError } from './ffi.ts'
++import type { NativePtr, Win32Bindings } from './ffi.ts'
++import * as abi from './win32-abi.ts'
++
++/** Policy description a provider returns for one confined process tree. */
++export interface PrivateNamespaceSpec {
++  /** SID text granted full access to the namespace root and added to the restricting list. */
++  capabilitySid: string
++  /** SDDL for the namespace object; it must grant `capabilitySid`. */
++  sddl: string
++  /**
++   * Environment entries set in the parent and restored after spawn. The
++   * literal `{handle}` expands to the inheritable namespace handle, which
++   * exists only after the namespace is created.
++   */
++  environment: readonly (readonly [name: string, value: string])[]
++}
++
++/** Inputs the core supplies to a provider's `describe()`. */
++export interface PrivateNamespaceDescriptionInput {
++  /** Current logon SID, already a native SID pointer, for boundary scoping. */
++  logonSid: NativePtr
++  /** Token user SID text, e.g. `S-1-5-21-…-RID`. */
++  userSidText: string
++}
++
++/** Supplies the private namespace policy for one sandbox instance. */
++export interface PrivateNamespaceProvider {
++  /** Contract version; supported value is 1, and the core rejects anything else. */
++  readonly contractVersion: number
++  /**
++   * Describe the namespace. Throwing aborts `init()` (fail closed: the child
++   * is never spawned without the namespace it was promised).
++   * @param input - logon SID and token user SID text.
++   * @returns the capability SID, SDDL, and child environment.
++   */
++  describe(input: PrivateNamespaceDescriptionInput): PrivateNamespaceSpec
++}
++
++/** A materialized private namespace owned by one confined process tree. */
++export class PrivateNamespace {
++  /** Capability SID granted on the namespace root; added to the restricting list. */
++  readonly sid: NativePtr
++  /** Handles the confined child inherits. */
++  readonly handles: readonly NativePtr[]
++  /** Environment entries with `{handle}` already expanded. */
++  readonly environment: readonly (readonly [name: string, value: string])[]
++  private readonly release: (api: Win32Bindings) => void
++
++  constructor(
++    sid: NativePtr,
++    handles: readonly NativePtr[],
++    environment: readonly (readonly [name: string, value: string])[],
++    release: (api: Win32Bindings) => void,
++  ) {
++    this.sid = sid
++    this.handles = handles
++    this.environment = environment
++    this.release = release
++  }
++
++  /**
++   * Release every native allocation. Call once, after the child exited.
++   * @param api - the Win32 binding table.
++   */
++  destroy(api: Win32Bindings): void {
++    this.release(api)
++  }
++}
++
++/**
++ * Create a private namespace from a provider's description.
++ * @param api - the Win32 binding table.
++ * @param token - the caller's (unrestricted) process token, read for its user SID.
++ * @param logonSid - the current logon SID, used to scope the boundary descriptor.
++ * @param provider - the policy provider.
++ * @returns the namespace capability, handle, and expanded child environment.
++ */
++export function createPrivateNamespace(
++  api: Win32Bindings,
++  token: NativePtr,
++  logonSid: NativePtr,
++  provider: PrivateNamespaceProvider,
++): PrivateNamespace {
++  if (provider.contractVersion !== 1) {
++    throw new Error(`unsupported private namespace provider contract version: ${String(provider.contractVersion)}`)
++  }
++  const spec = provider.describe({ logonSid, userSidText: tokenUserSidText(api, token) })
++  const sidSlot = allocPtrSlot()
++  const boundarySlot = allocPtrSlot()
++  let capabilitySid: NativePtr | undefined
++  let boundary: NativePtr | undefined
++  let descriptor: NativePtr | undefined
++  let namespace: NativePtr | undefined
++  let inherited: NativePtr | undefined
++  try {
++    if (api.convertStringSidToSidW(spec.capabilitySid, sidSlot) === 0) {
++      throwLastError(api, 'ConvertStringSidToSidW', 'private namespace capability SID')
++    }
++    capabilitySid = decodePtr(sidSlot) ?? undefined
++    if (capabilitySid === undefined) throwLastError(api, 'ConvertStringSidToSidW', 'null capability SID')
++
++    boundary = api.createBoundaryDescriptorW(`dsh-private-namespace-${randomUUID()}`, 0)
++    if (isNullPtr(boundary)) throwLastError(api, 'CreateBoundaryDescriptorW', 'private namespace')
++    encodePtr(boundarySlot, boundary)
++    if (api.addSidToBoundaryDescriptor(boundarySlot, logonSid) === 0) {
++      throwLastError(api, 'AddSIDToBoundaryDescriptor', 'logon SID')
++    }
++    boundary = decodePtr(boundarySlot) ?? undefined
++    if (boundary === undefined) throwLastError(api, 'AddSIDToBoundaryDescriptor', 'null boundary descriptor')
++
++    const descriptorSlot = allocPtrSlot()
++    try {
++      if (api.convertStringSecurityDescriptorToSecurityDescriptorW(spec.sddl, 1, descriptorSlot, null) === 0) {
++        throwLastError(api, 'ConvertStringSecurityDescriptorToSecurityDescriptorW', 'private namespace')
++      }
++      descriptor = decodePtr(descriptorSlot) ?? undefined
++      if (descriptor === undefined) throwLastError(api, 'ConvertStringSecurityDescriptorToSecurityDescriptorW', 'null security descriptor')
++    } finally {
++      freeAllocation(descriptorSlot)
++    }
++
++    const attributes = Buffer.alloc(24)
++    attributes.writeUInt32LE(24, 0)
++    attributes.writeBigUInt64LE(ptrAddress(descriptor), 8)
++    attributes.writeUInt32LE(0, 16)
++    const attributesPtr = allocBytes(attributes.length)
++    try {
++      encodeBytes(attributesPtr, attributes)
++      namespace = api.createPrivateNamespaceW(attributesPtr, boundary, `dsh-private-namespace-${randomUUID()}`)
++    } finally {
++      freeAllocation(attributesPtr)
++    }
++    if (isInvalidHandle(namespace)) throwLastError(api, 'CreatePrivateNamespaceW', 'private namespace')
++
++    const inheritedSlot = allocPtrSlot()
++    try {
++      const currentProcess = api.getCurrentProcess()
++      if (api.duplicateHandle(currentProcess, namespace, currentProcess, inheritedSlot, 0, 1, abi.DUPLICATE_SAME_ACCESS) === 0) {
++        throwLastError(api, 'DuplicateHandle', 'inheritable private namespace handle')
++      }
++      inherited = decodePtr(inheritedSlot) ?? undefined
++      if (inherited === undefined) throwLastError(api, 'DuplicateHandle', 'null inherited namespace handle')
++    } finally {
++      freeAllocation(inheritedSlot)
++    }
++
++    const handle = inherited
++    const namespaceRoot = namespace
++    const boundaryDescriptor = boundary
++    const securityDescriptor = descriptor
++    const sid = capabilitySid
++    const environment = spec.environment.map(([name, value]) => [name, value.replaceAll('{handle}', `0x${handle.toString(16)}`)] as const)
++    const parts = { sid, handle, namespace: namespaceRoot, boundary: boundaryDescriptor, descriptor: securityDescriptor }
++    const result = new PrivateNamespace(sid, [handle], environment, (releaseApi) => {
++      releasePrivateNamespace(releaseApi, parts)
++    })
++    capabilitySid = undefined
++    boundary = undefined
++    descriptor = undefined
++    namespace = undefined
++    inherited = undefined
++    return result
++  } catch (error) {
++    const failures: unknown[] = [error]
++    if (inherited !== undefined && api.closeHandle(inherited) === 0) failures.push(new Error(`CloseHandle(inherited namespace) failed (Win32 ${api.getLastError()})`))
++    if (namespace !== undefined && api.closePrivateNamespace(namespace, 1) === 0) failures.push(new Error(`ClosePrivateNamespace failed (Win32 ${api.getLastError()})`))
++    if (descriptor !== undefined) api.localFree(descriptor)
++    if (boundary !== undefined) api.deleteBoundaryDescriptor(boundary)
++    if (capabilitySid !== undefined) api.localFree(capabilitySid)
++    if (failures.length > 1) throw new AggregateError(failures, 'private namespace creation cleanup failed')
++    throw error
++  } finally {
++    freeAllocation(boundarySlot)
++    freeAllocation(sidSlot)
++  }
++}
++
++/** Close every allocation, reporting the first failure but attempting all of them. */
++interface PrivateNamespaceParts {
++  sid: NativePtr
++  handle: NativePtr
++  namespace: NativePtr
++  boundary: NativePtr
++  descriptor: NativePtr
++}
++
++function releasePrivateNamespace(api: Win32Bindings, parts: PrivateNamespaceParts): void {
++  const failures: unknown[] = []
++  if (api.closeHandle(parts.handle) === 0) failures.push(new Error(`CloseHandle(private namespace handle) failed (Win32 ${api.getLastError()})`))
++  if (api.closePrivateNamespace(parts.namespace, 1) === 0) failures.push(new Error(`ClosePrivateNamespace failed (Win32 ${api.getLastError()})`))
++  if (!isNullPtr(api.localFree(parts.descriptor))) failures.push(new Error(`LocalFree(private namespace descriptor) failed (Win32 ${api.getLastError()})`))
++  api.deleteBoundaryDescriptor(parts.boundary)
++  if (!isNullPtr(api.localFree(parts.sid))) failures.push(new Error(`LocalFree(private namespace SID) failed (Win32 ${api.getLastError()})`))
++  if (failures.length > 0) throw new AggregateError(failures, `private namespace destroy completed with ${failures.length} cleanup failure(s)`)
++}
++
++/** Read the token's user SID as text so a provider can derive its capability SID. */
++function tokenUserSidText(api: Win32Bindings, token: NativePtr): string {
++  const neededSlot = allocUint32()
++  try {
++    api.getTokenInformation(token, abi.TokenUser, null, 0, neededSlot) // expected ERROR_INSUFFICIENT_BUFFER
++    const needed = decodeUint32(neededSlot)
++    if (needed < 8) throwLastError(api, 'GetTokenInformation', `TokenUser size ${needed}`)
++    const buffer = Buffer.alloc(needed)
++    if (api.getTokenInformation(token, abi.TokenUser, buffer, buffer.length, neededSlot) === 0) {
++      throwLastError(api, 'GetTokenInformation', 'TokenUser')
++    }
++    const sid = decodePtrAt(buffer, 0)
++    if (sid === null || api.isValidSid(sid) === 0) {
++      throwLastError(api, 'GetTokenInformation', 'TokenUser SID is null or invalid')
++    }
++    return sidText(sid)
++  } finally {
++    freeAllocation(neededSlot)
++  }
++}
++
++/** Format a binary SID as `S-1-<authority>-<subauthorities…>`. */
++function sidText(sid: NativePtr): string {
++  if (decodeUint8At(sid, 0) !== 1) throw new Error('unsupported SID revision')
++  const authority = Array.from({ length: 6 }, (_, index) => decodeUint8At(sid, 2 + index))
++    .reduce((value, byte) => value * 256 + byte, 0)
++  const count = decodeUint8At(sid, 1)
++  const subAuthorities = Array.from({ length: count }, (_, index) => String(decodeUint32At(sid, 8 + index * 4)))
++  const authorityText = authority < 2 ** 32 ? String(authority) : `0x${authority.toString(16)}`
++  return `S-1-${authorityText}-${subAuthorities.join('-')}`
++}
+diff --git a/packages/sandbox/sandbox-windows-acl/src/runner.ts b/packages/sandbox/sandbox-windows-acl/src/runner.ts
+index 8c673780..f1b1e008 100644
+--- a/packages/sandbox/sandbox-windows-acl/src/runner.ts
++++ b/packages/sandbox/sandbox-windows-acl/src/runner.ts
+@@ -11,14 +11,15 @@
+  *   [node, runner.js, '--workspace', <dir>, '--temp', <dir>,
+  *    '--mode', <read-only|workspace-write>,
+  *    ['--write-sid', <S-1-4-…>,
+- *     '--temp-write-sid', <S-1-4-…>], '--', <argv...>]
++ *     '--temp-write-sid', <S-1-4-…>],
++ *    ['--private-namespace-provider', <module specifier>], '--', <argv...>]
+  *
+  * Modes:
+  *  - workspace-write: the workspace and temp directories carry distinct
+  *    capability-SID Write grants; other ACL-addressable writes are denied
+  *    except for the documented Everyone and hard-link boundaries.
+- *  - read-only: no capability-SID grants; the restricting list carries no
+- *    capability SID, so a standing grant ACE from an earlier
++ *  - read-only: no filesystem write capability-SID grants; the restricting
++ *    list may carry the opt-in provider capability, so a standing grant ACE from an earlier
+  *    workspace-write period stays inert. BOTH modes drop Authenticated Users
+  *    (CIM unavailable — documented in README) and INTERACTIVE/LOCAL (the
+  *    Public tree writes are denied); the two lists share the keep-alive group
+@@ -50,6 +51,7 @@ import { join } from 'node:path'
+ 
+ import { win32 } from './ffi.ts'
+ import { AclSandbox, assertTempRootOutsideWorkspace } from './index.ts'
++import type { PrivateNamespaceProvider } from './private-namespace.ts'
+ import { tempWriteSid, workspaceWriteSid } from './workspace-sid.ts'
+ 
+ const RUNNER_SIGNATURE = 'windows-acl-run'
+@@ -69,6 +71,7 @@ interface ParsedArgs {
+   mode: 'read-only' | 'workspace-write'
+   writeSid: string | undefined
+   tempWriteSid: string | undefined
++  privateNamespaceProvider: string | undefined
+   command: string
+   args: string[]
+ }
+@@ -79,6 +82,7 @@ function parseArgs(raw: string[]): ParsedArgs {
+   let mode: string | undefined
+   let writeSid: string | undefined
+   let parsedTempWriteSid: string | undefined
++  let privateNamespaceProvider: string | undefined
+   let index = 0
+   for (; index < raw.length; index++) {
+     const token = raw[index]
+@@ -95,6 +99,7 @@ function parseArgs(raw: string[]): ParsedArgs {
+       case '--mode': mode = value; break
+       case '--write-sid': writeSid = value; break
+       case '--temp-write-sid': parsedTempWriteSid = value; break
++      case '--private-namespace-provider': privateNamespaceProvider = value; break
+       default: fail(`unknown argument: ${token}`)
+     }
+   }
+@@ -104,7 +109,34 @@ function parseArgs(raw: string[]): ParsedArgs {
+   const argv = raw.slice(index)
+   const command = argv[0]
+   if (command === undefined) fail('missing command after --')
+-  return { workspace, temp, mode, writeSid, tempWriteSid: parsedTempWriteSid, command, args: argv.slice(1) }
++  return { workspace, temp, mode, writeSid, tempWriteSid: parsedTempWriteSid, privateNamespaceProvider, command, args: argv.slice(1) }
++}
++
++/**
++ * Load the provider module the seam selected. A missing or incompatible
++ * provider fails the runner (exit 127), never starts an unconfined child.
++ * @param specifier - module specifier or file URL resolved by Node.
++ * @returns the provider object.
++ */
++async function loadPrivateNamespaceProvider(specifier: string): Promise<PrivateNamespaceProvider> {
++  let loaded: unknown
++  try {
++    loaded = await import(specifier)
++  } catch (error) {
++    fail(`cannot load --private-namespace-provider ${specifier}: ${error instanceof Error ? error.message : String(error)}`)
++  }
++  const exports = loaded as { provider?: unknown; default?: unknown; describe?: unknown }
++  // Accept a named `provider` export, a default export, or a module that
++  // implements the contract itself (contractVersion + describe).
++  const candidate = exports.provider ?? exports.default ?? (typeof exports.describe === 'function' ? loaded : undefined)
++  if (typeof candidate !== 'object' || candidate === null) {
++    fail(`--private-namespace-provider ${specifier} does not export a provider`)
++  }
++  const provider = candidate as PrivateNamespaceProvider
++  if (provider.contractVersion !== 1) {
++    fail(`unsupported private namespace provider contract version: ${String(provider.contractVersion)}`)
++  }
++  return provider
+ }
+ 
+ function requireDirectory(label: string, path: string): void {
+@@ -159,6 +191,9 @@ async function main(): Promise<number> {
+         privateTempSid = tempWriteSid(privateTempDir)
+       }
+     }
++    const privateNamespace = parsed.privateNamespaceProvider === undefined
++      ? undefined
++      : await loadPrivateNamespaceProvider(parsed.privateNamespaceProvider)
+     sandbox = new AclSandbox({
+       writableDirs: parsed.mode === 'workspace-write' ? [parsed.workspace] : [],
+       tempDir: privateTempDir,
+@@ -166,6 +201,7 @@ async function main(): Promise<number> {
+       ...writeSid === undefined ? {} : { writeSid },
+       ...privateTempSid === undefined ? {} : { tempWriteSid: privateTempSid },
+       manageDacls: !seamManaged,
++      ...privateNamespace === undefined ? {} : { privateNamespace },
+     })
+     await sandbox.init()
+     initialized = true
+diff --git a/packages/sandbox/sandbox-windows-acl/src/token.ts b/packages/sandbox/sandbox-windows-acl/src/token.ts
+index 25e06ae3..da849a72 100644
+--- a/packages/sandbox/sandbox-windows-acl/src/token.ts
++++ b/packages/sandbox/sandbox-windows-acl/src/token.ts
+@@ -211,6 +211,7 @@ export interface RestrictingSidSet {
+  * optional temp allowlists (workspace-write only; empty under read-only).
+  * @param known - the well-known SIDs entering the restricting list.
+  * @param mode - selects the restricting list (workspace-write adds the capability SIDs).
++ * @param additionalSids - non-filesystem restricting SIDs granted by explicit object ACLs.
+  * @returns the restricted token handle.
+  */
+ export function createRestrictedToken(
+@@ -220,12 +221,13 @@ export function createRestrictedToken(
+   writeSids: readonly NativePtr[],
+   known: RestrictingSidSet,
+   mode: 'read-only' | 'workspace-write',
++  additionalSids: readonly NativePtr[] = [],
+ ): NativePtr {
+   const restrictingSids = buildRestrictingSids(mode === 'read-only'
+-    ? [logonSid, known.world]
++    ? [logonSid, known.world, ...additionalSids]
+     : writeSids.length === 0
+       ? (() => { throw new Error('createRestrictedToken: workspace-write restricting list requires at least one write SID') })()
+-      : [logonSid, known.world, ...writeSids])
++      : [logonSid, known.world, ...writeSids, ...additionalSids])
+   const tokenSlot = allocPtrSlot()
+   const created = api.createRestrictedToken(
+     currentToken,
+diff --git a/packages/sandbox/sandbox-windows-acl/src/win32-abi.ts b/packages/sandbox/sandbox-windows-acl/src/win32-abi.ts
+index 2968ff5b..52729669 100644
+--- a/packages/sandbox/sandbox-windows-acl/src/win32-abi.ts
++++ b/packages/sandbox/sandbox-windows-acl/src/win32-abi.ts
+@@ -36,10 +36,14 @@ export const LUA_TOKEN = 0x4
+ export const WRITE_RESTRICTED = 0x8
+ /** WELL_KNOWN_SID_TYPE value for Everyone. */
+ export const WinWorldSid = 1
++/** DuplicateHandle option that preserves the source handle's access mask. */
++export const DUPLICATE_SAME_ACCESS = 0x00000002
+ /** TOKEN_INFORMATION_CLASS value for token groups. */
+ export const TokenGroups = 2
+ /** TOKEN_INFORMATION_CLASS value for the token default DACL. */
+ export const TokenDefaultDacl = 6
++/** TOKEN_INFORMATION_CLASS value for the token user SID. */
++export const TokenUser = 1
+ /** SECURITY_INFORMATION flag selecting the DACL. */
+ export const DACL_SECURITY_INFORMATION = 0x00000004
+ /** SECURITY_INFORMATION flag selecting the mandatory integrity label. */
+diff --git a/packages/sandbox/sandbox-windows-acl/tests/private-namespace.spec.ts b/packages/sandbox/sandbox-windows-acl/tests/private-namespace.spec.ts
+new file mode 100644
+index 00000000..e98f7cd7
+--- /dev/null
++++ b/packages/sandbox/sandbox-windows-acl/tests/private-namespace.spec.ts
+@@ -0,0 +1,114 @@
++import { describe, expect, it, vi } from 'vitest'
++import koffi from 'koffi'
++
++import { allocBytes, encodePtr, encodeUint32, ptrAddress } from '../src/ffi.ts'
++import type { NativePtr, Win32Bindings } from '../src/ffi.ts'
++import { createPrivateNamespace, PrivateNamespace } from '../src/private-namespace.ts'
++import type { PrivateNamespaceProvider } from '../src/private-namespace.ts'
++
++interface NamespaceMocks {
++  convertStringSidToSidW: ReturnType<typeof vi.fn>
++  createBoundaryDescriptorW: ReturnType<typeof vi.fn>
++  addSidToBoundaryDescriptor: ReturnType<typeof vi.fn>
++  createPrivateNamespaceW: ReturnType<typeof vi.fn>
++  closePrivateNamespace: ReturnType<typeof vi.fn>
++  closeHandle: ReturnType<typeof vi.fn>
++  duplicateHandle: ReturnType<typeof vi.fn>
++  deleteBoundaryDescriptor: ReturnType<typeof vi.fn>
++}
++
++function namespaceApi(): { api: Win32Bindings; mocks: NamespaceMocks } {
++  const sid = allocBytes(12)
++  const userSid = allocBytes(28)
++  const userSidBytes = Buffer.from([1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0])
++  koffi.encode(userSid, 'uint8', userSidBytes, userSidBytes.length)
++  const securityDescriptor = allocBytes(32)
++  const mocks: NamespaceMocks = {
++    convertStringSidToSidW: vi.fn((_text: string, slot: NativePtr) => {
++      encodePtr(slot, sid)
++      return 1
++    }),
++    createBoundaryDescriptorW: vi.fn(() => 20n as NativePtr),
++    addSidToBoundaryDescriptor: vi.fn((slot: NativePtr) => {
++      encodePtr(slot, 21n as NativePtr)
++      return 1
++    }),
++    createPrivateNamespaceW: vi.fn((attributes: NativePtr) => {
++      expect(koffi.decode(attributes, 'uint32')).toBe(24)
++      return 40n as NativePtr
++    }),
++    closePrivateNamespace: vi.fn(() => 1),
++    closeHandle: vi.fn(() => 1),
++    duplicateHandle: vi.fn((_sourceProcess: NativePtr, _source: NativePtr, _targetProcess: NativePtr, slot: NativePtr) => {
++      encodePtr(slot, 41n as NativePtr)
++      return 1
++    }),
++    deleteBoundaryDescriptor: vi.fn(),
++  }
++  const api = {
++    ...mocks,
++    getTokenInformation: (_token: NativePtr, _class: number, info: Buffer | null, _length: number, needed: NativePtr) => {
++      encodeUint32(needed, 16)
++      if (info === null) return 0
++      info.writeBigUInt64LE(ptrAddress(userSid), 0)
++      return 1
++    },
++    isValidSid: () => 1,
++    convertStringSecurityDescriptorToSecurityDescriptorW: (_text: string, _revision: number, slot: NativePtr) => {
++      encodePtr(slot, securityDescriptor)
++      return 1
++    },
++    getCurrentProcess: () => -1n as NativePtr,
++    localFree: () => 0n as NativePtr,
++  } as unknown as Win32Bindings
++  return { api, mocks }
++}
++
++function provider(environment: readonly (readonly [string, string])[] = [['DSH_TEST_HANDLE', '{handle}']]): PrivateNamespaceProvider {
++  return {
++    contractVersion: 1,
++    describe: vi.fn(() => ({
++      capabilitySid: 'S-1-5-21-1-2-3-4242',
++      sddl: 'D:(A;OICI;0x0002000F;;;AU)(A;OICI;0x0002000F;;;S-1-5-21-1-2-3-4242)S:(ML;OICI;NW;;;LW)',
++      environment,
++    })),
++  }
++}
++
++describe('createPrivateNamespace', () => {
++  it('materializes the provider description and expands the handle placeholder', () => {
++    const { api, mocks } = namespaceApi()
++    const namespace = createPrivateNamespace(api, 7n as NativePtr, 9n as NativePtr, provider())
++    expect(namespace).toBeInstanceOf(PrivateNamespace)
++    expect(namespace.handles).toEqual([41n])
++    expect(namespace.environment).toEqual([['DSH_TEST_HANDLE', '0x29']])
++    expect(mocks.convertStringSidToSidW).toHaveBeenCalledWith('S-1-5-21-1-2-3-4242', expect.anything())
++    expect(mocks.createPrivateNamespaceW).toHaveBeenCalledTimes(1)
++    expect(mocks.duplicateHandle).toHaveBeenCalledTimes(1)
++    namespace.destroy(api)
++    expect(mocks.closeHandle).toHaveBeenCalledWith(41n)
++    expect(mocks.closePrivateNamespace).toHaveBeenCalledWith(40n, 1)
++    expect(mocks.deleteBoundaryDescriptor).toHaveBeenCalled()
++  })
++
++  it('rejects an unknown provider contract version', () => {
++    const { api, mocks } = namespaceApi()
++    const incompatible = { contractVersion: 2, describe: vi.fn() } as unknown as PrivateNamespaceProvider
++    expect(() => createPrivateNamespace(api, 7n as NativePtr, 9n as NativePtr, incompatible)).toThrow(/contract version/)
++    expect(mocks.createPrivateNamespaceW).not.toHaveBeenCalled()
++  })
++
++  it('propagates a provider failure without creating a namespace', () => {
++    const { api, mocks } = namespaceApi()
++    const failing: PrivateNamespaceProvider = { contractVersion: 1, describe: () => { throw new Error('no capability') } }
++    expect(() => createPrivateNamespace(api, 7n as NativePtr, 9n as NativePtr, failing)).toThrow('no capability')
++    expect(mocks.createPrivateNamespaceW).not.toHaveBeenCalled()
++  })
++
++  it('cleans up when namespace creation fails', () => {
++    const { api, mocks } = namespaceApi()
++    mocks.createPrivateNamespaceW.mockReturnValue(-1n)
++    expect(() => createPrivateNamespace(api, 7n as NativePtr, 9n as NativePtr, provider())).toThrow()
++    expect(mocks.duplicateHandle).not.toHaveBeenCalled()
++  })
++})
+diff --git a/packages/sandbox/sandbox-windows-acl/tests/runner.spec.ts b/packages/sandbox/sandbox-windows-acl/tests/runner.spec.ts
+index ebac7ffa..faac80f3 100644
+--- a/packages/sandbox/sandbox-windows-acl/tests/runner.spec.ts
++++ b/packages/sandbox/sandbox-windows-acl/tests/runner.spec.ts
+@@ -32,6 +32,13 @@ function runRunner(args: string[], timeoutMs = 30_000) {
+   })
+ }
+ 
++it('accepts the private namespace provider as a runner option', () => {
++  const result = runRunner(['--private-namespace-provider', 'dsh-test-provider'])
++  expect(result.status).toBe(127)
++  expect(result.stderr).toContain('windows-acl-run: missing --workspace')
++  expect(result.stderr).not.toContain('unknown argument: --private-namespace-provider')
++})
++
+ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
+   let scratchRoot!: string
+   let writableDir!: string
+diff --git a/packages/sandbox/sandbox-windows-acl/tests/token-failure-paths.spec.ts b/packages/sandbox/sandbox-windows-acl/tests/token-failure-paths.spec.ts
+index 480f5149..3f39c911 100644
+--- a/packages/sandbox/sandbox-windows-acl/tests/token-failure-paths.spec.ts
++++ b/packages/sandbox/sandbox-windows-acl/tests/token-failure-paths.spec.ts
+@@ -456,6 +456,31 @@ describe('createRestrictedToken failure paths', () => {
+     expect(createRestrictedToken(api, 1n as NativePtr, logon, [3n as NativePtr], { world: 2n as NativePtr }, 'workspace-write')).toBe(9n)
+   })
+ 
++  it('includes the namespace capability in the read-only and workspace-write restricting lists', () => {
++    const logon = allocBytes(12)
++    const namespaceSid = allocBytes(12)
++    const writeSid = allocBytes(12)
++    const readOnlyCapture: Buffer[] = []
++    const workspaceCapture: Buffer[] = []
++    const create = vi.fn((
++      _existing: unknown, _flags: unknown, _dc: unknown, _ds: unknown, _pc: unknown, _pd: unknown,
++      _count: number, sids: Buffer, slot: NativePtr,
++    ) => {
++      koffi.encode(slot, PVOID, 9n)
++      if (readOnlyCapture.length === 0) readOnlyCapture.push(Buffer.from(sids))
++      else workspaceCapture.push(Buffer.from(sids))
++      return 1
++    })
++    const api = { createRestrictedToken: create } as unknown as Win32Bindings
++    createRestrictedToken(api, 1n as NativePtr, logon, [], { world: 2n as NativePtr }, 'read-only', [namespaceSid])
++    createRestrictedToken(api, 1n as NativePtr, logon, [writeSid], { world: 2n as NativePtr }, 'workspace-write', [namespaceSid])
++
++    expect(readOnlyCapture[0]?.length).toBe(3 * abi.SID_AND_ATTRIBUTES_SIZE)
++    expect(readOnlyCapture[0]?.readBigUInt64LE(2 * abi.SID_AND_ATTRIBUTES_SIZE)).toBe(BigInt(namespaceSid))
++    expect(workspaceCapture[0]?.length).toBe(4 * abi.SID_AND_ATTRIBUTES_SIZE)
++    expect(workspaceCapture[0]?.readBigUInt64LE(3 * abi.SID_AND_ATTRIBUTES_SIZE)).toBe(BigInt(namespaceSid))
++  })
++
+   it('reports when CreateRestrictedToken fails', () => {
+     const api = {
+       createRestrictedToken: vi.fn(() => 0),
+diff --git a/packages/sandbox/sandbox/src/index.ts b/packages/sandbox/sandbox/src/index.ts
+index bc34e0d3..e186677d 100644
+--- a/packages/sandbox/sandbox/src/index.ts
++++ b/packages/sandbox/sandbox/src/index.ts
+@@ -68,6 +68,12 @@ export interface SandboxExecutionPolicy {
+    * for agentless calls, which fall back to per-call backend state.
+    */
+   sessionId?: SessionId
++  /**
++   * Module specifier of a private-object-namespace provider the Windows ACL
++   * runner loads for the confined child. Absent means the child uses the
++   * system object namespace; other platform runners ignore it.
++   */
++  privateNamespaceProvider?: string
+ }
+ 
+ /**
+diff --git a/packages/subprocess/win32-process/src/process.ts b/packages/subprocess/win32-process/src/process.ts
+index 34ced076..71104918 100644
+--- a/packages/subprocess/win32-process/src/process.ts
++++ b/packages/subprocess/win32-process/src/process.ts
+@@ -103,6 +103,8 @@ export interface RestrictedProcessSpawnOptions extends ProcessSpawnOptions {
+   token: NativePtr
+   /** Optional control pipe inherited at the same descriptor in the payload. */
+   controlFileDescriptor?: 7
++  /** Additional caller-owned handles temporarily marked inheritable for child creation. */
++  additionalHandles?: readonly NativePtr[]
+ }
+ 
+ /** Piped child resources whose process and read handles remain caller-owned. */
+@@ -213,6 +215,7 @@ export function spawnPipedProcess(
+   const owned = new Set<NativePtr>()
+   let startupInfo: NativePtr | undefined
+   let processInfo: NativePtr | undefined
++  const inheritedAdditionalHandles: NativePtr[] = []
+   try {
+     const stdIn = createPipe(api, owned)
+     const stdOut = createPipe(api, owned)
+@@ -226,6 +229,12 @@ export function spawnPipedProcess(
+         throwLastError(api, 'SetHandleInformation', label)
+       }
+     }
++    for (const handle of new Set(options.additionalHandles ?? [])) {
++      if (api.setHandleInformation(handle, abi.HANDLE_FLAG_INHERIT, abi.HANDLE_FLAG_INHERIT) === 0) {
++        throwLastError(api, 'SetHandleInformation', 'additional inherited handle')
++      }
++      inheritedAdditionalHandles.push(handle)
++    }
+     startupInfo = allocStartupInfo()
+     encodeStartupInfo(startupInfo, {
+       cb: abi.STARTUPINFOW_SIZE,
+@@ -274,6 +283,9 @@ export function spawnPipedProcess(
+   } finally {
+     freeNative(processInfo)
+     freeNative(startupInfo)
++    for (const handle of inheritedAdditionalHandles) {
++      api.setHandleInformation(handle, abi.HANDLE_FLAG_INHERIT, 0)
++    }
+   }
+ }
+ 
+@@ -414,7 +426,7 @@ function targetCarrierHandles(
+ /** Shared suspended-create, Job-assignment, and resume lifecycle. */
+ function spawnJobProcess(
+   api: Win32ProcessBindings,
+-  options: ProcessSpawnOptions,
++  options: ProcessSpawnOptions & Pick<RestrictedProcessSpawnOptions, 'additionalHandles'>,
+   resolveStdio: () => ProcessStandardHandles,
+   createName: 'CreateProcessAsUserW' | 'CreateProcessW',
+   create: (startupInfo: NativePtr, processInfo: NativePtr) => number,
+@@ -440,6 +452,12 @@ function spawnJobProcess(
+       }
+       enabled.push(handle)
+     }
++    for (const handle of new Set(options.additionalHandles ?? [])) {
++      if (api.setHandleInformation(handle, abi.HANDLE_FLAG_INHERIT, abi.HANDLE_FLAG_INHERIT) === 0) {
++        throwLastError(api, 'SetHandleInformation', 'additional inherited handle (enable inherit)')
++      }
++      enabled.push(handle)
++    }
+     const controlBytes = stdio.control === undefined
+       ? undefined
+       : inheritedControlStdio(api, { ...stdio, control: stdio.control })
+diff --git a/packages/subprocess/win32-process/tests/process.spec.ts b/packages/subprocess/win32-process/tests/process.spec.ts
+index fc96ef9d..7eb6204f 100644
+--- a/packages/subprocess/win32-process/tests/process.spec.ts
++++ b/packages/subprocess/win32-process/tests/process.spec.ts
+@@ -81,6 +81,19 @@ describe('spawnInheritedJobProcess', () => {
+     expect(events.indexOf('assign')).toBeLessThan(events.indexOf('resume'))
+   })
+ 
++  it('temporarily inherits additional caller-owned handles into the restricted child', () => {
++    const namespace = 108n as NativePtr
++    const { api, events } = inheritedApi()
++    const child = spawnInheritedJobProcess(api, {
++      command: 'bash.exe', args: ['-c', 'true'], cwd: 'C:\\work', token,
++      additionalHandles: [namespace],
++    })
++    expect(child.pid).toBe(1234)
++    expect(api.setHandleInformation).toHaveBeenCalledWith(namespace, 1, 1)
++    expect(api.setHandleInformation).toHaveBeenCalledWith(namespace, 1, 0)
++    expect(events.indexOf('create')).toBeLessThan(events.lastIndexOf('restore'))
++  })
++
+   it('creates suspended, assigns the Job, then resumes the restricted child', () => {
+     const {
+       api,

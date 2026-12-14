@@ -1,0 +1,478 @@
+diff --git a/winsup/cygwin/fhandler/pipe.cc b/winsup/cygwin/fhandler/pipe.cc
+index 11ef78c..775aa63 100644
+--- a/winsup/cygwin/fhandler/pipe.cc
++++ b/winsup/cygwin/fhandler/pipe.cc
+@@ -981,7 +981,12 @@ int
+ fhandler_pipe::create (fhandler_pipe *fhs[2], unsigned psize, int mode)
+ {
+   HANDLE r, w;
++  char char_sa_buf[1024];
+   SECURITY_ATTRIBUTES *sa = sec_none_cloexec (mode);
++  /* The write end is reopened by name, so the pipe DACL must satisfy the
++     restricted token's second access check; the token default DACL does not. */
++  if (dsh_private_namespace_sid ())
++    sa = dsh_pipe_sa (char_sa_buf, sa->bInheritHandle);
+   int res = -1;
+   int64_t unique_id = 0; /* Compiler complains if not initialized... */
+ 
+diff --git a/winsup/cygwin/fork.cc b/winsup/cygwin/fork.cc
+index 3a9d2b6..9230760 100644
+--- a/winsup/cygwin/fork.cc
++++ b/winsup/cygwin/fork.cc
+@@ -24,6 +24,7 @@ details. */
+ #include "dll_init.h"
+ #include "cygmalloc.h"
+ #include "ntdll.h"
++#include "security.h"
+ 
+ #define NPIDS_HELD 4
+ 
+@@ -119,7 +120,13 @@ child_info::prefork (bool detached)
+ {
+   if (!detached)
+     {
+-      if (!CreatePipe (&rd_proc_pipe, &wr_proc_pipe, &sec_none_nih, 16))
++      char char_sa_buf[1024];
++      PSID namespace_sid = dsh_private_namespace_sid ();
++      PSECURITY_ATTRIBUTES sa = namespace_sid
++        ? sec_user_nih ((PSECURITY_ATTRIBUTES) char_sa_buf,
++                        cygheap->user.sid (), namespace_sid, GENERIC_ALL)
++        : &sec_none_nih;
++      if (!CreatePipe (&rd_proc_pipe, &wr_proc_pipe, sa, 16))
+ 	api_fatal ("prefork: couldn't create pipe process tracker, %E");
+ 
+       if (!SetHandleInformation (wr_proc_pipe, HANDLE_FLAG_INHERIT,
+@@ -363,6 +370,10 @@ frok::parent (volatile char *stack_here)
+       hchild = NULL;
+       /* cygwin1.dll may reuse the forking_progname buffer, even
+ 	 in case of failure: don't reuse forking_progname later */
++      /* A Cygwin exec'd parent carries a trimmed Win32 environment block;
++	 restore the namespace triple so this fork child can use the private
++	 root for shared.5/cygpid before any DLL data copy. */
++      dsh_export_environment ();
+       rc = CreateProcessW (forking_progname,	/* image to run */
+ 			   GetCommandLineW (),	/* Take same space for command
+ 						   line as in parent to make
+@@ -423,6 +434,14 @@ frok::parent (volatile char *stack_here)
+   fix_impersonation = false;
+ 
+   child_pid = cygwin_pid (pi.dwProcessId);
++  /* Zero is reserved for the return from frok::child.  */
++  if (child_pid <= 0)
++    {
++      this_errno = EAGAIN;
++      syscall_printf ("cannot resolve Cygwin pid of forked process %u",
++                      pi.dwProcessId);
++      goto cleanup;
++    }
+   child.init (child_pid, PID_IN_USE | PID_NEW, NULL);
+ 
+   if (!child)
+diff --git a/winsup/cygwin/local_includes/security.h b/winsup/cygwin/local_includes/security.h
+index b31edfe..046162a 100644
+--- a/winsup/cygwin/local_includes/security.h
++++ b/winsup/cygwin/local_includes/security.h
+@@ -512,6 +512,15 @@ void set_cygwin_privileges (HANDLE token);
+ extern SECURITY_ATTRIBUTES sec_none, sec_none_nih, sec_all, sec_all_nih;
+ extern SECURITY_ATTRIBUTES *__sec_user (PVOID, PSID, PSID,
+ 						  DWORD, BOOL);
++/* Optional per-sandbox MSYS2 namespace capability SID from the DSH runner. */
++extern PSID dsh_private_namespace_sid ();
++extern PSECURITY_DESCRIPTOR dsh_shared_object_sd (void *buf, ACCESS_MASK access);
++extern void dsh_export_environment ();
++/* Sandbox-aware SECURITY_ATTRIBUTES for cygpid sections (mm/shared.cc). */
++extern PSECURITY_ATTRIBUTES dsh_pinfo_sa (void *buf, bool inherit);
++/* Sandbox-aware SECURITY_ATTRIBUTES for anonymous pipes (mm/shared.cc). */
++extern PSECURITY_ATTRIBUTES dsh_pipe_sa (void *buf, bool inherit);
++
+ 
+ extern PSECURITY_DESCRIPTOR _recycler_sd (void *buf, bool users, bool dir);
+ #define recycler_sd(users,dir) \
+diff --git a/winsup/cygwin/mm/shared.cc b/winsup/cygwin/mm/shared.cc
+index 7977df3..470aee7 100644
+--- a/winsup/cygwin/mm/shared.cc
++++ b/winsup/cygwin/mm/shared.cc
+@@ -23,6 +23,12 @@ details. */
+ #include "spinlock.h"
+ #include <alloca.h>
+ #include <wchar.h>
++#include <errno.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include <string.h>
++#include "security.h"
++#include "child_info.h"
+ 
+ shared_info NO_COPY *cygwin_shared;
+ user_info NO_COPY *user_shared;
+@@ -33,6 +39,242 @@ HANDLE NO_COPY cygwin_user_h;
+    NT namespace used to implement global objects including shared memory. */
+ 
+ static HANDLE NO_COPY shared_parent_dir;
++static HANDLE dsh_namespace_root;
++static bool dsh_namespace_root_checked;
++static char dsh_namespace_sid_text[256];
++
++/* Cygwin hands its own spawn/exec children a minimal Win32 environment block
++   (only the special variables), so GetEnvironmentVariableA cannot see the DSH
++   variables there even though child_info carries the full environment.
++   Fork children are the opposite: they inherit the parent's full block, but
++   getearly() must never be used there because child_info_fork has no moreinfo. */
++static const char *
++dsh_getenv (const char *name, char *buf, DWORD bufsize)
++{
++  DWORD len = GetEnvironmentVariableA (name, buf, bufsize);
++  if (len && len < bufsize)
++    return buf;
++  if (child_proc_info && child_proc_info->type != _CH_FORK
++      && spawn_info->moreinfo)
++    return getenv (name);
++  return NULL;
++}
++
++static HANDLE dsh_private_namespace_root ();
++PSID dsh_private_namespace_sid ();
++
++/* Re-export the namespace triple into the current environment.  Cygwin gives
++   an MSYS exec'd process a trimmed Win32 environment block, and a later fork
++   child inherits that block while having no spawn_info to fall back on, so the
++   variables must be restored in the parent right before CreateProcessW. */
++void
++dsh_export_environment ()
++{
++  HANDLE root = dsh_private_namespace_root ();
++  if (!root || !dsh_private_namespace_sid ())
++    return;
++  char value[64];
++  SetEnvironmentVariableA ("DSH_MSYS2_PRIVATE_NAMESPACE", "1");
++  __small_sprintf (value, "%p", root);
++  SetEnvironmentVariableA ("DSH_MSYS_NAMESPACE_HANDLE", value);
++  SetEnvironmentVariableA ("DSH_MSYS_NAMESPACE_SID", dsh_namespace_sid_text);
++}
++
++/* Return the inherited private namespace root selected by the DSH ACL runner.
++   A present but invalid value is fatal; never fall back to the global object
++   namespace after DSH explicitly requested isolation. */
++static HANDLE
++dsh_private_namespace_root ()
++{
++  if (!dsh_namespace_root_checked)
++    {
++      char value[64];
++      char requested[2];
++      const char *marker = dsh_getenv ("DSH_MSYS2_PRIVATE_NAMESPACE",
++				       requested, sizeof (requested));
++      dsh_namespace_root_checked = true;
++      debug_printf ("DSH namespace marker: len %lu value '%s'",
++		    marker ? (unsigned long) strlen (marker) : 0,
++		    marker ? marker : "");
++
++      /* A stale or user-supplied handle alone must not opt a normal or
++	 unconfined shell into a private namespace. The marker is the opt-in. */
++      if (marker && !strcmp (marker, "1"))
++	{
++	  const char *text = dsh_getenv ("DSH_MSYS_NAMESPACE_HANDLE",
++					 value, sizeof (value));
++	  if (!text || !*text)
++	    api_fatal ("DSH MSYS2 private namespace was requested without a namespace handle");
++	  char *end = NULL;
++	  errno = 0;
++	  unsigned long long raw = strtoull (text, &end, 0);
++	  if (errno || end == text || *end || raw == 0 || raw > UINTPTR_MAX)
++	    api_fatal ("Invalid DSH_MSYS_NAMESPACE_HANDLE");
++	  dsh_namespace_root = (HANDLE) (uintptr_t) raw;
++	  debug_printf ("DSH namespace handle: '%s' -> %p", text, dsh_namespace_root);
++	}
++      else
++	debug_printf ("DSH namespace handle: not requested");
++    }
++  return dsh_namespace_root;
++}
++
++PSID
++dsh_private_namespace_sid ()
++{
++  if (!dsh_private_namespace_root ())
++    return NULL;
++  static cygsid sid;
++  static bool checked;
++  if (!checked)
++    {
++      char value[256];
++      const char *text = dsh_getenv ("DSH_MSYS_NAMESPACE_SID",
++				     value, sizeof (value));
++      checked = true;
++      if (!text || (sid = text) == NO_SID)
++	api_fatal ("DSH MSYS2 private namespace was requested without a capability SID");
++      strncpy (dsh_namespace_sid_text, text, sizeof (dsh_namespace_sid_text) - 1);
++      debug_printf ("DSH namespace sid: '%s'", text);
++    }
++  return (PSID) sid;
++}
++
++/* cygpid sections are created by whichever of the fork parent or the child
++   gets there first and opened for write by the other side. The restricted
++   token's second access check needs the sandbox capability SID in that DACL,
++   otherwise the opening side fails with ERROR_ACCESS_DENIED. */
++PSECURITY_ATTRIBUTES
++dsh_pinfo_sa (void *buf, bool inherit)
++{
++  PSECURITY_ATTRIBUTES psa = (PSECURITY_ATTRIBUTES) buf;
++  PISECURITY_DESCRIPTOR psd = (PISECURITY_DESCRIPTOR) ((char *) buf + sizeof (*psa));
++  PACL dacl = (PACL) (psd + 1);
++  PSID namespace_sid = dsh_private_namespace_sid ();
++  NTSTATUS status;
++
++  if (!namespace_sid)
++    api_fatal ("DSH pinfo security descriptor requested without a capability SID");
++
++  status = RtlCreateSecurityDescriptor (psd, SECURITY_DESCRIPTOR_REVISION);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlCreateSecurityDescriptor for DSH pinfo: %y", status);
++  status = RtlCreateAcl (dacl, MAX_DACL_LEN (4), ACL_REVISION);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlCreateAcl for DSH pinfo: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, GENERIC_ALL,
++				   cygheap->user.sid ());
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(user) for DSH pinfo: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, FILE_MAP_READ,
++				   well_known_world_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(world) for DSH pinfo: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, GENERIC_ALL, namespace_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(capability SID) for DSH pinfo: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, GENERIC_ALL,
++				   well_known_system_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(system) for DSH pinfo: %y", status);
++
++  PVOID ace = NULL;
++  if (!RtlFirstFreeAce (dacl, &ace))
++    api_fatal ("RtlFirstFreeAce for DSH pinfo");
++  dacl->AclSize = (char *) ace - (char *) dacl;
++  status = RtlSetDaclSecurityDescriptor (psd, TRUE, dacl, FALSE);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlSetDaclSecurityDescriptor for DSH pinfo: %y", status);
++
++  psa->nLength = sizeof (SECURITY_ATTRIBUTES);
++  psa->lpSecurityDescriptor = psd;
++  psa->bInheritHandle = inherit;
++  return psa;
++}
++
++/* Anonymous pipes are created with a NULL security descriptor, so their DACL
++   comes from the token default DACL.  The restricted token's second access
++   check then rejects the by-name open of the write end (STATUS_ACCESS_DENIED),
++   which breaks command substitution and pipelines.  Give sandboxed pipes the
++   same capability SID as the other objects this patch creates. */
++PSECURITY_ATTRIBUTES
++dsh_pipe_sa (void *buf, bool inherit)
++{
++  PSECURITY_ATTRIBUTES psa = (PSECURITY_ATTRIBUTES) buf;
++  PISECURITY_DESCRIPTOR psd = (PISECURITY_DESCRIPTOR) ((char *) buf + sizeof (*psa));
++  PACL dacl = (PACL) (psd + 1);
++  PSID namespace_sid = dsh_private_namespace_sid ();
++  NTSTATUS status;
++
++  if (!namespace_sid)
++    api_fatal ("DSH pipe security descriptor requested without a capability SID");
++
++  status = RtlCreateSecurityDescriptor (psd, SECURITY_DESCRIPTOR_REVISION);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlCreateSecurityDescriptor for DSH pipe: %y", status);
++  status = RtlCreateAcl (dacl, MAX_DACL_LEN (3), ACL_REVISION);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlCreateAcl for DSH pipe: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, GENERIC_ALL,
++				   cygheap->user.sid ());
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(user) for DSH pipe: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, GENERIC_ALL, namespace_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(capability SID) for DSH pipe: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, GENERIC_ALL,
++				   well_known_system_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce(system) for DSH pipe: %y", status);
++
++  PVOID ace = NULL;
++  if (!RtlFirstFreeAce (dacl, &ace))
++    api_fatal ("RtlFirstFreeAce for DSH pipe");
++  dacl->AclSize = (char *) ace - (char *) dacl;
++  status = RtlSetDaclSecurityDescriptor (psd, TRUE, dacl, FALSE);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlSetDaclSecurityDescriptor for DSH pipe: %y", status);
++
++  psa->nLength = sizeof (SECURITY_ATTRIBUTES);
++  psa->lpSecurityDescriptor = psd;
++  psa->bInheritHandle = inherit;
++  return psa;
++}
++
++/* Object-specific rights for shared directories and winpid links. */
++PSECURITY_DESCRIPTOR
++dsh_shared_object_sd (void *buf, ACCESS_MASK access)
++{
++  PSID namespace_sid = dsh_private_namespace_sid ();
++  if (!namespace_sid)
++    return _everyone_sd (buf, access);
++
++  PISECURITY_DESCRIPTOR psd = (PISECURITY_DESCRIPTOR) buf;
++  NTSTATUS status = RtlCreateSecurityDescriptor (psd, SECURITY_DESCRIPTOR_REVISION);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlCreateSecurityDescriptor for DSH shared object: %y", status);
++
++  PACL dacl = (PACL) (psd + 1);
++  status = RtlCreateAcl (dacl, MAX_DACL_LEN (2), ACL_REVISION);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlCreateAcl for DSH shared object: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, access, well_known_world_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce for DSH shared object: %y", status);
++  status = RtlAddAccessAllowedAce (dacl, ACL_REVISION, access, namespace_sid);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlAddAccessAllowedAce for DSH capability SID: %y", status);
++
++  PVOID ace;
++  if (!RtlFirstFreeAce (dacl, &ace) || !ace)
++    api_fatal ("RtlFirstFreeAce for DSH shared object");
++  dacl->AclSize = (char *) ace - (char *) dacl;
++  status = RtlSetDaclSecurityDescriptor (psd, TRUE, dacl, FALSE);
++  if (!NT_SUCCESS (status))
++    api_fatal ("RtlSetDaclSecurityDescriptor for DSH shared object: %y", status);
++  return psd;
++}
++
+ 
+ HANDLE
+ get_shared_parent_dir ()
+@@ -44,13 +286,19 @@ get_shared_parent_dir ()
+   if (!shared_parent_dir)
+     {
+       WCHAR bnoname[MAX_PATH];
+-      __small_swprintf (bnoname, L"\\BaseNamedObjects\\%s%s-%S",
+-			cygwin_version.shared_id,
+-			_cygwin_testing ? cygwin_version.dll_build_date : "",
+-			&cygheap->installation_key);
++      HANDLE namespace_root = dsh_private_namespace_root ();
++      if (namespace_root)
++	__small_swprintf (bnoname, L"%s%s-%S", cygwin_version.shared_id,
++			  _cygwin_testing ? cygwin_version.dll_build_date : "",
++			  &cygheap->installation_key);
++      else
++	__small_swprintf (bnoname, L"\\BaseNamedObjects\\%s%s-%S",
++			  cygwin_version.shared_id,
++			  _cygwin_testing ? cygwin_version.dll_build_date : "",
++			  &cygheap->installation_key);
+       RtlInitUnicodeString (&uname, bnoname);
+-      InitializeObjectAttributes (&attr, &uname, OBJ_OPENIF, NULL,
+-				  everyone_sd (CYG_SHARED_DIR_ACCESS));
++      InitializeObjectAttributes (&attr, &uname, OBJ_OPENIF, namespace_root,
++				  dsh_shared_object_sd (alloca (sizeof (SECURITY_DESCRIPTOR) + MAX_DACL_LEN (2)), CYG_SHARED_DIR_ACCESS));
+       status = NtCreateDirectoryObject (&shared_parent_dir,
+ 					CYG_SHARED_DIR_ACCESS, &attr);
+       if (!NT_SUCCESS (status))
+@@ -79,14 +327,23 @@ get_session_parent_dir ()
+       else
+ 	{
+ 	  WCHAR bnoname[MAX_PATH];
+-	  __small_swprintf (bnoname,
+-			    L"\\Sessions\\BNOLINKS\\%d\\%s%s-%S",
+-			    psi.SessionId, cygwin_version.shared_id,
+-			    _cygwin_testing ? cygwin_version.dll_build_date : "",
+-			    &cygheap->installation_key);
++	  HANDLE namespace_root = dsh_private_namespace_root ();
++	  if (namespace_root)
++	    {
++	      __small_swprintf (bnoname, L"session-%d", psi.SessionId);
++	      namespace_root = get_shared_parent_dir ();
++	    }
++	  else
++	    {
++	      __small_swprintf (bnoname,
++				L"\\Sessions\\BNOLINKS\\%d\\%s%s-%S",
++				psi.SessionId, cygwin_version.shared_id,
++				_cygwin_testing ? cygwin_version.dll_build_date : "",
++				&cygheap->installation_key);
++	    }
+ 	  RtlInitUnicodeString (&uname, bnoname);
+-	  InitializeObjectAttributes (&attr, &uname, OBJ_OPENIF, NULL,
+-				      everyone_sd(CYG_SHARED_DIR_ACCESS));
++	  InitializeObjectAttributes (&attr, &uname, OBJ_OPENIF, namespace_root,
++				      dsh_shared_object_sd (alloca (sizeof (SECURITY_DESCRIPTOR) + MAX_DACL_LEN (2)), CYG_SHARED_DIR_ACCESS));
+ 	  status = NtCreateDirectoryObject (&session_parent_dir,
+ 					    CYG_SHARED_DIR_ACCESS, &attr);
+ 	  if (!NT_SUCCESS (status))
+@@ -234,9 +491,15 @@ user_info::create (bool reinit)
+   if (!cygwin_user_h)
+     cygheap->user.get_windows_id (name);
+ 
++  char char_sa_buf[1024];
++  PSECURITY_ATTRIBUTES sa = &sec_none;
++  PSID namespace_sid = dsh_private_namespace_sid ();
++  if (namespace_sid)
++    sa = sec_user ((PSECURITY_ATTRIBUTES) char_sa_buf,
++                   cygheap->user.sid (), namespace_sid, GENERIC_ALL);
+   user_shared = (user_info *) open_shared (name, USER_VERSION,
+ 					   cygwin_user_h, sizeof (user_info),
+-					   SH_USER_SHARED, &sec_none);
++					   SH_USER_SHARED, sa);
+   debug_printf ("opening user shared for '%W' at %p", name, user_shared);
+   ProtectHandleINH (cygwin_user_h);
+   debug_printf ("user shared version %x", user_shared->version);
+diff --git a/winsup/cygwin/pinfo.cc b/winsup/cygwin/pinfo.cc
+index c69213f..92c39dd 100644
+--- a/winsup/cygwin/pinfo.cc
++++ b/winsup/cygwin/pinfo.cc
+@@ -335,7 +335,9 @@ pinfo::create_winpid_symlink ()
+   RtlInitUnicodeString (&pid_str, pid_name);
+   InitializeObjectAttributes (&attr, &sym_str, OBJ_CASE_INSENSITIVE,
+ 			      get_shared_parent_dir (),
+-			      everyone_sd (SYMBOLIC_LINK_QUERY));
++			      dsh_shared_object_sd (alloca (sizeof (SECURITY_DESCRIPTOR)
++                                                           + MAX_DACL_LEN (2)),
++                                                    SYMBOLIC_LINK_QUERY));
+   NtCreateSymbolicLinkObject (&winpid_hdl, SYMBOLIC_LINK_ALL_ACCESS,
+ 			      &attr, &pid_str);
+ }
+@@ -384,9 +386,11 @@ pinfo::init (pid_t n, DWORD flag, HANDLE h0)
+ 
+   procinfo = NULL;
+   PSECURITY_ATTRIBUTES sa_buf = (PSECURITY_ATTRIBUTES) alloca (1024);
+-  PSECURITY_ATTRIBUTES sec_attribs = sec_user_nih (sa_buf, cygheap->user.sid(),
+-						   well_known_world_sid,
+-						   FILE_MAP_READ);
++  PSECURITY_ATTRIBUTES sec_attribs = dsh_private_namespace_sid ()
++				     ? dsh_pinfo_sa (sa_buf, false)
++				     : sec_user_nih (sa_buf, cygheap->user.sid(),
++						     well_known_world_sid,
++						     FILE_MAP_READ);
+ 
+   for (int i = 0; i < 20; i++)
+     {
+diff --git a/winsup/cygwin/sigproc.cc b/winsup/cygwin/sigproc.cc
+index dda1a71..884c29d 100644
+--- a/winsup/cygwin/sigproc.cc
++++ b/winsup/cygwin/sigproc.cc
+@@ -524,7 +524,18 @@ void
+ sigproc_init ()
+ {
+   char char_sa_buf[1024];
+-  PSECURITY_ATTRIBUTES sa = sec_user_nih ((PSECURITY_ATTRIBUTES) char_sa_buf, cygheap->user.sid());
++  PSID namespace_sid = dsh_private_namespace_sid ();
++  {
++    /* %S in small_printf is a PUNICODE_STRING, not a SID: format the SID
++       ourselves before handing it to debug_printf. */
++    char user_sid[256];
++    cygheap->user.sid ().string (user_sid);
++    debug_printf ("DSH sigpipe: capability SID %s, user SID %s",
++		  namespace_sid ? "present" : "absent", user_sid);
++  }
++  PSECURITY_ATTRIBUTES sa = namespace_sid
++    ? sec_user_nih ((PSECURITY_ATTRIBUTES) char_sa_buf, cygheap->user.sid (), namespace_sid, GENERIC_ALL)
++    : sec_user_nih ((PSECURITY_ATTRIBUTES) char_sa_buf, cygheap->user.sid ());
+   DWORD err = fhandler_pipe::create (sa, &my_readsig, &my_sendsig,
+ 				     PIPE_DEPTH * sizeof (sigpacket), "sigwait",
+ 				     PIPE_ADD_PID);

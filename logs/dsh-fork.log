@@ -1,0 +1,9 @@
+DSHWINPID create winpid=9800 cygpid=1110 status=0x0 sd=capability
+DSHWINPID create winpid=44700 cygpid=1111 status=0x0 sd=capability
+DSHWINPID query winpid=44700 status=0x0
+DSHFORK parent winpid=44700 child_pid=1111
+DSHWINPID create winpid=26000 cygpid=1111 status=0x0 sd=capability
+DSHWINPID create winpid=9880 cygpid=1112 status=0x0 sd=capability
+DSHWINPID query winpid=9880 status=0x0
+DSHFORK parent winpid=9880 child_pid=1112
+DSHWINPID create winpid=46876 cygpid=1112 status=0x0 sd=capability
