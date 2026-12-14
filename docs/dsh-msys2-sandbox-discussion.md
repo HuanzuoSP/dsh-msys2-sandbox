@@ -1,6 +1,8 @@
 # Proposal: a private-namespace provider extension point for MSYS2/Git Bash under the Windows sandbox
 
 Status: working design + verified implementation on DSH 0.2.3-alpha.4; ported to 0.3.0-rc.1 (typecheck + unit tests only).
+Reference implementation: <https://github.com/HuanzuoSP/dsh-msys2-sandbox> — runtime patch (clean and diagnostic), DSH seam patch,
+plugin, this write-up, and the archived diagnostic logs.
 Scope: Windows 10/11, DSH Desktop, Windows ACL sandbox (`WRITE_RESTRICTED`), MSYS2 UCRT64 and Git Bash, git 2.56.1.
 
 ## Topic
@@ -1003,7 +1005,8 @@ Expected: probe `rc=0`, `ls-remote rc=0`, `clone ok`.
 ## Appendix C — evidence map
 
 Every log line quoted above, and where it comes from. "Archived run log" means a
-`dsh-diag.log` copied out of a run; these can be attached on request.
+`dsh-diag.log` copied out of a run; the archived copies are in the reference
+implementation's `logs/` directory.
 
 | Quote | Source |
 | --- | --- |
@@ -1034,3 +1037,12 @@ Three cross-checks worth recording:
    positive evidence for the step 5 conclusion;
 3. the step 4 "before" state has no log line, and the document says so instead of
    implying one.
+
+---
+
+## Reference implementation
+
+Everything discussed here — the runtime patch and its diagnostic variant, the DSH
+provider-seam patch, the `bash-ucrt64` plugin with the `msys2-namespace`
+provider, the regression probe, the archived logs, and both language versions of
+this write-up — is published at <https://github.com/HuanzuoSP/dsh-msys2-sandbox>.

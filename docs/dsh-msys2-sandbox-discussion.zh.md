@@ -1,6 +1,7 @@
 # 提案：Windows 沙箱下的私有对象命名空间 provider 扩展点（MSYS2 / Git Bash）
 
 状态：方案已实现并在 DSH 0.2.3-alpha.4 上验证；已移植到 0.3.0-rc.1（仅通过类型检查与单测）。
+参考实现：<https://github.com/HuanzuoSP/dsh-msys2-sandbox> —— 运行时补丁（正式/诊断两版）、DSH 扩展点补丁、插件、本文，以及归档的诊断日志。
 范围：Windows 10/11、DSH Desktop、Windows ACL 沙箱（`WRITE_RESTRICTED`）、MSYS2 UCRT64 与 Git Bash、git 2.56.1。
 
 ## 主题
@@ -855,7 +856,7 @@ git clone r1 c1
 
 ## 附录 C —— 证据索引
 
-上文引用的每条日志及其来源。"存档日志"指从某次运行中复制出来的 `dsh-diag.log`，可按需提供。
+上文引用的每条日志及其来源。"存档日志"指从某次运行中复制出来的 `dsh-diag.log`，归档副本在参考实现的 `logs/` 目录。
 
 | 引用 | 来源 |
 | --- | --- |
@@ -882,3 +883,9 @@ git clone r1 c1
 1. 第 6 步的 `winpid` / `query` / `parent` 三行取自**同一次运行**，因此「链接建好、查询成功，fork 仍失败」是同一份 trace，不是多次运行的拼接；
 2. `DSHSOCKPIPE` 与 `DSHWRITE` 在所有存档日志中都不存在，这是第 5 步结论的**正面证据**；
 3. 第 4 步的「修复前」状态没有日志行，文档如实说明，而不是暗示它存在。
+
+---
+
+## 参考实现
+
+本文讨论的全部内容——运行时补丁与诊断版、DSH provider 扩展点补丁、带 `msys2-namespace` provider 的 `bash-ucrt64` 插件、回归探针、归档日志，以及本文的中英两版——都已发布在 <https://github.com/HuanzuoSP/dsh-msys2-sandbox>。
