@@ -30,7 +30,7 @@
 ## 未覆盖项
 
 1. `bash-ucrt64` 插件不在 harness 内（`msys2-namespace.mjs`、`cordis.patch.yml`），需要单独对齐 rc.1 的 preset/shell 接口；
-2. 运行时补丁（`integrations/dsh/msys2-private-namespace/0001-*`）与 harness 版本无关，继续沿用；
+2. 运行时补丁（`scripts/msys2-runtime/0001-*`）与 harness 版本无关，继续沿用；
 3. 桌面应用的 rc.1 构建与 smoke 验收未做。
 
 ## 后续切换步骤（候选方案 A）

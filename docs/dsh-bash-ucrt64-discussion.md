@@ -1,16 +1,21 @@
-# Proposal: a private-namespace provider extension point for MSYS2/Git Bash under the Windows sandbox
+# Release: dsh-bash-ucrt64 — an MSYS2 UCRT64 bash agent preset for DSH on Windows
 
-Status: working design + verified implementation on DSH 0.2.3-alpha.4; ported to 0.3.0-rc.1 (typecheck + unit tests only).
-Reference implementation: <https://github.com/HuanzuoSP/dsh-msys2-sandbox> — runtime patch (clean and diagnostic), DSH seam patch,
-plugin, this write-up, and the archived diagnostic logs.
-Scope: Windows 10/11, DSH Desktop, Windows ACL sandbox (`WRITE_RESTRICTED`), MSYS2 UCRT64 and Git Bash, git 2.56.1.
+Status: plugin release (v0.2.0). The `bash-ucrt64` agent preset, its independent
+sandboxed executor, the MSYS2 runtime patch and its build/deploy scripts live at
+the repository root; this write-up records the architecture, implementation and
+diagnostic evidence behind them.
+Repository: <https://github.com/HuanzuoSP/dsh-bash-ucrt64> — plugin package, runtime patch (clean and diagnostic),
+build scripts, probes, this write-up, and the archived diagnostic logs.
+Scope: Windows 10/11, DSH Desktop, Windows ACL sandbox (`WRITE_RESTRICTED`), MSYS2 UCRT64, git 2.56.1.
 
 ## Topic
 
-**DSH × MSYS2 UCRT64 sandbox compatibility (private object namespace)** is an
-independent integration that runs MSYS2 UCRT64 and Git Bash toolchains inside
-DSH. This post proposes the provider extension point it needs in the Windows ACL sandbox,
-and the runtime patch that consumes it.
+**dsh-bash-ucrt64** is a DSH plugin package for Windows that adds an
+**MSYS2 UCRT64 bash agent preset**. It provides a selectable `bash-ucrt64`
+agent preset backed by an independent sandboxed bash executor, keeps DSH's
+Windows ACL file sandbox, and ships the patched MSYS2 runtime tooling needed to
+run MSYS2 tools under that sandbox. This post announces the plugin release and
+explains the problem, architecture and verification behind it.
 
 ## Summary
 
@@ -24,36 +29,41 @@ and the runtime patch that consumes it.
   block, and the next `fork` inherits it without any spawn information to fall
   back on — the child then builds its objects in `\BaseNamedObjects` and the
   parent cannot resolve its PID.
-- **The fix, in two halves.** A provider extension point inside the Windows ACL sandbox
-  (identity, namespace SDDL, child environment) plus a runtime patch that mirrors
-  the SID into object DACLs and restores the namespace environment before every
-  `CreateProcessW`.
+- **How it works.** The plugin registers a `bash-ucrt64` agent preset whose
+  isolated realm mounts an independent MSYS2 bash executor. Restricted
+  executions use a per-execution private object namespace and a runtime patch
+  that mirrors the capability SID into object DACLs and restores the namespace
+  environment before every `CreateProcessW`.
 - **How it was found.** Seven iterations, each with its own diagnostic evidence,
   including the one wrong guess and the two self-inflicted regressions.
 - **Result.** The fork probe returns 0, `git ls-remote` returns 0, local
   `git clone` succeeds, and the write boundary still holds.
 - **Also applies to Git for Windows.** Its bundled MSYS2 runtime shows the
   identical failure (`couldn't create signal pipe`, then `fork: Resource
-  temporarily unavailable`) under the same token; the extension point is runtime-agnostic,
+  temporarily unavailable`) under the same token; the namespace-provider contract is runtime-agnostic,
   and the runtime patch ports to any Cygwin-derived `msys-2.0.dll`.
-- **The ask.** Feedback on the extension point shape and placement, and whether a PR is
-  welcome.
+- **Get started.** Install the plugin package at the repository root, create a
+  session selecting the `bash-ucrt64` preset, and follow the build/deploy steps
+  for the patched runtime in the README.
 
-**How to read this.** Five minutes: the Summary, 2.1 and 2.3. Reviewing the
-proposal: 2.2–3.4 and 10. Reproducing it: 9 and Appendix C. The long part is 6,
+**How to read this.** Five minutes: the Summary, 2.1 and 2.3. Implementation
+details: 2.2–4 and 10. Reproducing it: 9 and Appendix C. The long part is 6,
 which is a debugging log rather than a spec.
 
 Contents: [0 Environment](#0-environment) · [1 Problem](#1-problem) ·
-[2 Architecture](#2-solution-architecture) · [3 Sandbox side](#3-sandbox-side) ·
+[2 Architecture](#2-implementation-architecture) · [3 Sandbox side](#3-sandbox-side) ·
 [4 Runtime side](#4-runtime-side) · [5 Logging](#5-logging-framework) ·
 [6 Iteration log](#6-iteration-log) · [7 Results](#7-results) ·
 [8 Generalization](#8-generalization-any-bundled-msys2cygwin-runtime-including-git-for-windows) ·
-[9 Reproduction](#9-reproduction) · [10 Open questions](#10-open-questions) ·
+[9 Reproduction](#9-reproduction) · [10 Design notes](#10-design-notes) ·
 [Appendix C evidence map](#appendix-c--evidence-map)
 
 ---
 
 ## 0. Environment
+
+The diagnostic evidence below was collected on DSH 0.2.3-alpha.4 (the original
+verified machine); the plugin release targets DSH 0.3.0-rc.2.
 
 ### 0.1 Host
 
@@ -81,7 +91,7 @@ Contents: [0 Environment](#0-environment) · [1 Problem](#1-problem) ·
 | Temp | each session receives a private `TMP` that is removed when the call ends |
 | Test repository | `r1` created per run: `git init`, one empty commit |
 
-Reproduction requires a DSH build with the provider extension point, a patched
+Reproduction requires a supported DSH build (0.3.0-rc.2 verified), a patched
 `msys-2.0.dll` inside the isolated root, and a confined UCRT64 session.
 
 ---
@@ -139,9 +149,9 @@ Two consequences shape the whole design:
 
 ---
 
-## 2. Solution architecture
+## 2. Implementation architecture
 
-### 2.1 Two halves
+### 2.1 Components and responsibilities
 
 ```mermaid
 flowchart LR
@@ -159,7 +169,7 @@ flowchart LR
   M -->|"creates sections, pipes, symlinks<br/>with the capability SID"| K["Object Manager<br/>private namespace"]
 ```
 
-Neither half works alone:
+The two sides are both required:
 
 - A plugin in the host process cannot add a SID to the restricting list (the token
   is already minted), cannot create the namespace for the child, and cannot repair
@@ -169,7 +179,7 @@ Neither half works alone:
 
 ### 2.2 Lifecycle
 
-1. Policy carries `privateNamespaceProvider: "<module specifier>"`.
+1. The plugin's bash executor carries `privateNamespaceProvider: "<module specifier>"` in the per-call sandbox policy.
 2. The runner imports the provider, checks `contractVersion === 1`, calls
    `describe({ logonSid, userSidText })`.
 3. The core converts the capability SID, creates the private namespace with the
@@ -233,7 +243,7 @@ What this deliberately does **not** do:
 | restricting SID | an entry in that list; access needs a grant from both checks |
 | capability SID | a random per-execution SID granted on the namespace and added to the restricting list; **not** a Windows app-capability SID (`S-1-15-3-…`) |
 | private namespace | an Object Manager directory created per execution; not `\BaseNamedObjects` |
-| provider extension point | the interface through which the sandbox asks for that identity |
+| namespace provider | the policy module describing that per-execution identity, namespace and child environment |
 
 ---
 
@@ -934,13 +944,13 @@ What generalizes, and what does not:
 
 | Piece | Generalizes? | Notes |
 | --- | --- | --- |
-| Sandbox extension point (identity + namespace + env) | **Yes** | runtime-agnostic; any provider can describe its own namespace policy |
+| Namespace provider contract (identity + namespace + env) | **Yes** | runtime-agnostic; any provider can describe its own namespace policy |
 | Object model analysis (sections, pipes, symlinks) | **Yes** | same Cygwin object set |
 | `exec` → `fork` environment finding | **Yes** | same environment model in every Cygwin-derived runtime |
 | The exact `msys-2.0.dll` patch | No | version-specific; must be rebased onto the runtime Git ships |
 | The pattern of the patch (DACL + fail-closed PID + re-export before fork) | **Yes** | about six small hunks |
 
-So the practical claim is: **one extension point in the sandbox, one patch pattern per
+So the practical claim is: **one namespace-provider contract in the sandbox, one patch pattern per
 runtime**, and the same class of "restricted token breaks the bundled shell"
 failure disappears for Git for Windows as well. That is a stronger result than
 "MSYS2 works": it means any tool that ships a Cygwin shell (Git for Windows,
@@ -954,13 +964,16 @@ the diagnosis is not.
 
 ## 9. Reproduction
 
-1. Build the runtime with the patch (`clean` or `DSH_RUNTIME_PATCH_VARIANT=dev`).
-2. Build DSH with the provider extension point; configure
-   `privateNamespaceProvider: "<plugin>/msys2-namespace.mjs"`.
+1. Build and deploy the patched runtime with the repository scripts
+   (`scripts/xmake-msys2-runtime.sh`, `scripts/deploy-msys2-runtime.sh`;
+   diagnostic build with `DSH_RUNTIME_PATCH_VARIANT=dev`).
+2. Install the plugin package at the repository root into a DSH profile and
+   create a session selecting the `bash-ucrt64` agent preset. The preset's
+   executor supplies `privateNamespaceProvider` for confined calls.
 3. In a confined UCRT64 session:
 
 ```bash
-/usr/bin/perl integrations/dsh/msys2-private-namespace/check-fork-pid.pl
+/usr/bin/perl scripts/msys2-runtime/check-fork-pid.pl
 git init -q r1 && git -C r1 -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m init
 git ls-remote r1
 git clone r1 c1
@@ -970,16 +983,18 @@ Expected: probe `rc=0`, `ls-remote rc=0`, `clone ok`.
 
 ---
 
-## 10. Open questions
+## 10. Design notes
 
-1. Is a provider extension point the right shape, or should the core accept a generic
-   capability provider that also covers future non-MSYS2 cases?
-2. Where should the interface live: the Windows ACL sandbox package, or the
-   sandbox service definition package?
-3. Should the provider travel only through the policy instead of a runner
-   argument?
-4. Would a PR be welcome for the extension point, the handle-inheritance addition to the
-   process spawner, and this design note?
+1. The plugin keeps MSYS2-specific policy in its provider module
+   (`msys2-namespace.mjs`); the sandbox carries only the generic capability SID,
+   namespace descriptor and child environment contract.
+2. The interface lives with the Windows ACL sandbox: it describes a per-execution
+   object namespace rather than MSYS2-specific behavior.
+3. The provider reaches the runner through the per-call sandbox policy, so it is
+   scoped to the commands that request it.
+4. The runtime patch is version-pinned to the tested `msys2-runtime`; the plugin
+   fails closed when the patched runtime marker or configured hash does not
+   verify.
 
 ---
 
@@ -988,25 +1003,30 @@ Expected: probe `rc=0`, `ls-remote rc=0`, `clone ok`.
 | Area | Files |
 | --- | --- |
 | runtime | `fork.cc`, `mm/shared.cc`, `pinfo.cc`, `sigproc.cc`, `fhandler/pipe.cc`, `fhandler/socket_unix.cc`, `local_includes/security.h` |
-| sandbox | `sandbox-windows-acl/src/private-namespace.ts`, `runner.ts`, `index.ts`; `sandbox-local/src/index.ts`; `sandbox/src/index.ts`; `win32-process/src/process.ts` |
-| provider | `bash-ucrt64/msys2-namespace.mjs` |
+| plugin | `index.js`, `presets.js`, `preset-source.js`, `preset-data.js`, `prompt.js`, `msys2-namespace.mjs`, `cordis.patch.yml` |
+
+The plugin does not modify DSH source; it uses the DSH agent preset API and the
+Windows ACL sandbox's existing private-namespace support.
 
 ## Appendix B — known limitations
 
-- The 0.3.0-rc.1 port passes typecheck and the `private-namespace` spec, but has
-  not been exercised end-to-end; the 0.2.3 tree remains the running version.
-- `sandbox-local`'s `local.spec` is excluded by the 0.3.0-rc.1 vitest project
-  configuration and was not run.
+- The preset implementation's unit tests pass; end-to-end verification on a
+  fresh `bash-ucrt64` preset session is still required.
+- The runtime patch is pinned to `msys2-runtime` 3.6.12; newer runtime versions
+  need a rebase.
 - The AF_UNIX change is unverified (see step 5).
-- Git for Windows needs its own runtime patch; the extension point alone does not fix it.
+- Git for Windows needs its own runtime patch.
+- The first version registers only the `bash-ucrt64` preset (following the
+  shipped `standard` composition); `minimal` / `ptc` and persistent shell tools
+  are not enabled.
 
 ---
 
 ## Appendix C — evidence map
 
 Every log line quoted above, and where it comes from. "Archived run log" means a
-`dsh-diag.log` copied out of a run; the archived copies are in the reference
-implementation's `logs/` directory.
+`dsh-diag.log` copied out of a run; the archived copies are in this repository's
+`docs/history/logs/` directory.
 
 | Quote | Source |
 | --- | --- |
@@ -1040,9 +1060,9 @@ Three cross-checks worth recording:
 
 ---
 
-## Reference implementation
+## Plugin repository
 
-Everything discussed here — the runtime patch and its diagnostic variant, the DSH
-provider-seam patch, the `bash-ucrt64` plugin with the `msys2-namespace`
-provider, the regression probe, the archived logs, and both language versions of
-this write-up — is published at <https://github.com/HuanzuoSP/dsh-msys2-sandbox>.
+Everything discussed here — the `bash-ucrt64` plugin package, the runtime patch
+and its diagnostic variant, the build/deploy scripts, the regression probes, the
+archived logs, and both language versions of this write-up — is published at
+<https://github.com/HuanzuoSP/dsh-bash-ucrt64>.

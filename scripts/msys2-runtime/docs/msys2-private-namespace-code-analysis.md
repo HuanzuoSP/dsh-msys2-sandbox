@@ -263,7 +263,7 @@ if (dsh_private_namespace_sid ())
 ## 6. 三条可用 grep 检查的代码不变量
 
 ```bash
-P=dsh-codex-agent/integrations/dsh/msys2-private-namespace/0001-dsh-private-object-namespace.patch
+P=scripts/msys2-runtime/0001-dsh-private-object-namespace.patch
 
 # 1) 所有环境读取都走 dsh_getenv（除 dsh_getenv 自身）
 grep -n "GetEnvironmentVariableA" "$P"          # 只应出现在 dsh_getenv 里

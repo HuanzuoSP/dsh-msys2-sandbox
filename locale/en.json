@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MSYS2 UCRT64 bash",
+    "description": "Adds an MSYS2 UCRT64 bash agent preset with an independent sandboxed bash executor for DSH on Windows."
+  }
+}

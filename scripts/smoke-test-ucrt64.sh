@@ -2,7 +2,7 @@
 
 # Smoke test for the UCRT64 shell currently hosting this script.
 # Usage: source .../smoke-test-ucrt64.sh [root] [mode] [workspace] [write-mode]
-#   root       expected MSYS2 root, e.g. /d/codex/msys2-dsh-fresh
+#   root       expected MSYS2 root, e.g. /path/to/msys2-root
 #   mode       restricted | full-access | auto
 #   workspace  directory whose write boundary is checked (default: $PWD)
 #   write-mode workspace-write | read-only | full-access | any (default: any)

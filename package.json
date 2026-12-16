@@ -1,0 +1,59 @@
+{
+  "name": "dsh-bash-ucrt64",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "MSYS2 UCRT64 agent preset and sandboxed bash executor for DeepSeek Harness on Windows",
+  "license": "MIT",
+  "author": "HuanzuoSP",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HuanzuoSP/dsh-bash-ucrt64.git"
+  },
+  "homepage": "https://github.com/HuanzuoSP/dsh-bash-ucrt64#readme",
+  "bugs": {
+    "url": "https://github.com/HuanzuoSP/dsh-bash-ucrt64/issues"
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none"
+  },
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./presets": "./presets.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./msys2-namespace": "./msys2-namespace.mjs"
+  },
+  "files": [
+    "index.js",
+    "presets.js",
+    "preset-source.js",
+    "preset-data.js",
+    "prompt.js",
+    "msys2-namespace.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "patches/msys2-runtime/*.patch",
+    "patches/msys2-runtime/README.md",
+    "scripts/smoke-test-ucrt64.sh"
+  ],
+  "engines": {
+    "node": ">=22.12.0",
+    "dsh": ">=0.1.7-rc.2 <0.4.0-0"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-bash-local": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-sandbox": "0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "yaml": "^2.9.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml",
+      "client": {}
+    }
+  }
+}

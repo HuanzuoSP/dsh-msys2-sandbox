@@ -28,7 +28,7 @@ exit=1
 
 - 创建 `winpid.*` 时复用共享对象安全描述符构造函数，只为本会话的 capability SID 增加 `SYMBOLIC_LINK_QUERY`。普通运行沿用上游描述符。构造函数按 BOOLEAN 检查 `RtlFirstFreeAce` 的结果。
 - 在 `frok::parent()` 中，PID 非正时立即走已有的失败清理路径，终止尚在同步点的子进程，向调用者返回 `-1/EAGAIN`。检查位于 `child.init()` 之前。
-- 添加 [fork 回归探针](../integrations/dsh/msys2-private-namespace/check-fork-pid.pl)。父端必须拿到正 PID，且该值必须等于实际回收的子进程 PID；子端还检查返回值和 PPID。所有条件满足时退出 0。
+- 添加 [fork 回归探针](../check-fork-pid.pl)。父端必须拿到正 PID，且该值必须等于实际回收的子进程 PID；子端还检查返回值和 PPID。所有条件满足时退出 0。
 
 ## 验证
 
@@ -37,7 +37,7 @@ exit=1
 在受限 UCRT64 内执行以下命令可复核父子 PID 和本地传输。Git 命令应在测试仓库 r1 的父目录执行，r1 必须已有 HEAD 提交。
 
 ```bash
-/usr/bin/perl "$repo/integrations/dsh/msys2-private-namespace/check-fork-pid.pl"
+/usr/bin/perl "$repo/scripts/msys2-runtime/check-fork-pid.pl"
 git -C r1 rev-parse --verify HEAD
 git ls-remote --exit-code r1 HEAD
 ```

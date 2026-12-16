@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "MSYS2 UCRT64 bash",
-    "description": "让此 DSH 配置下执行的 shell 命令在 Windows 上经由 MSYS2 UCRT64 bash 运行，同时保留原有的沙箱。"
-  }
-}

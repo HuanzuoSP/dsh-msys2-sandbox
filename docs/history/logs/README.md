@@ -38,7 +38,7 @@ including the runs that ruled hypotheses out.
 
 ## Reading them
 
-The document `docs/dsh-msys2-sandbox-discussion.md` (Appendix C) maps every
+The document `../../dsh-bash-ucrt64-discussion.md` (Appendix C) maps every
 quoted line to a file and line number here, and lists the negative evidence:
 `DSHSOCKPIPE`, `DSHWRITE` and `DSHFORK hold-fail` do not appear in any of these
 files.

@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "MSYS2 UCRT64 bash",
-    "description": "Makes the shell commands run by this DSH profile go through MSYS2 UCRT64 bash on Windows, while keeping the shipped sandbox."
-  }
-}

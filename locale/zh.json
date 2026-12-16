@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MSYS2 UCRT64 bash",
+    "description": "为 Windows 上的 DSH 添加 MSYS2 UCRT64 bash agent preset，使用独立的沙箱化 bash executor。"
+  }
+}

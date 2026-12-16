@@ -1,33 +1,35 @@
-# 提案：Windows 沙箱下的私有对象命名空间 provider 扩展点（MSYS2 / Git Bash）
+# 插件发布：dsh-bash-ucrt64 —— DSH 的 MSYS2 UCRT64 bash agent preset
 
-状态：方案已实现并在 DSH 0.2.3-alpha.4 上验证；已移植到 0.3.0-rc.1（仅通过类型检查与单测）。
-参考实现：<https://github.com/HuanzuoSP/dsh-msys2-sandbox> —— 运行时补丁（正式/诊断两版）、DSH 扩展点补丁、插件、本文，以及归档的诊断日志。
-范围：Windows 10/11、DSH Desktop、Windows ACL 沙箱（`WRITE_RESTRICTED`）、MSYS2 UCRT64 与 Git Bash、git 2.56.1。
+状态：插件发布（v0.2.0）。`bash-ucrt64` agent preset、独立沙箱化 executor、MSYS2 运行时补丁及构建/部署脚本位于仓库根目录；本文记录其架构、实现与诊断证据。
+仓库：<https://github.com/HuanzuoSP/dsh-bash-ucrt64> —— 插件包、运行时补丁（正式/诊断两版）、构建脚本、探针、本文以及归档的诊断日志。
+范围：Windows 10/11、DSH Desktop、Windows ACL 沙箱（`WRITE_RESTRICTED`）、MSYS2 UCRT64、git 2.56.1。
 
 ## 主题
 
-**DSH × MSYS2 UCRT64 沙箱兼容（私有对象命名空间）** 是一个独立集成项目，目标是在 DSH 中运行 MSYS2 UCRT64 与 Git Bash 工具链。本文提出它在 Windows ACL 沙箱中需要的 provider 扩展点，以及消费该扩展点的运行时补丁。
+**dsh-bash-ucrt64** 是面向 Windows 的 DSH 插件包，为 DSH 增加 **MSYS2 UCRT64 bash agent preset**。它提供可选择的 `bash-ucrt64` agent preset，由独立的沙箱化 bash executor 执行命令，保留 DSH 的 Windows ACL 文件沙箱，并携带在受限沙箱下运行 MSYS2 工具所需的 patched runtime 工具链。本文发布该插件，并说明其问题、架构与验证过程。
 
 ## 概述
 
 - **问题**：MSYS2 UCRT64 bash 能在 DSH 的 Windows ACL 沙箱下启动，但 fork、exec、命令替换、管道和 git 本地传输都会以误导性错误失败（`couldn't create signal pipe`、`packet write with format failed: Permission denied`、`fork: Resource temporarily unavailable`）。
 - **原因**：受限令牌的访问检查执行两次，运行时创建的每个 Object Manager 对象都必须携带本次执行的 capability SID；另外 MSYS `exec` 会留下精简的 Win32 环境块，下一次 `fork` 继承它且没有 spawn 信息可回退，子进程于是把对象建到 `\BaseNamedObjects`，父进程解析不到它的 PID。
-- **修复（两半）**：Windows ACL 沙箱内的 provider 扩展点（身份、命名空间 SDDL、子进程环境）+ 运行时补丁（把 SID 写进对象 DACL，并在每次 `CreateProcessW` 前恢复命名空间环境）。
+- **实现方式**：插件注册 `bash-ucrt64` agent preset，其隔离 realm 挂载独立的 MSYS2 bash executor；受限执行使用每次执行的私有对象命名空间与运行时补丁（把 capability SID 写进对象 DACL，并在每次 `CreateProcessW` 前恢复命名空间环境）。
 - **定位过程**：共七轮迭代，每轮都有对应的诊断证据，包含一次错误猜测和两次自伤式回归。
 - **结果**：fork 探针返回 0、`git ls-remote` 返回 0、本地 `git clone` 成功，写边界仍然生效。
-- **同样适用于 Git for Windows**：它自带的 MSYS2 运行时在相同令牌下表现出完全相同的故障（`couldn't create signal pipe`，随后 `fork: Resource temporarily unavailable`）；扩展点与运行时无关，补丁模式可移植到任何 Cygwin 系 `msys-2.0.dll`。
-- **希望得到的反馈**：扩展点的形态与位置是否合适，以及是否欢迎提交 PR。
+- **同样适用于 Git for Windows**：它自带的 MSYS2 运行时在相同令牌下表现出完全相同的故障（`couldn't create signal pipe`，随后 `fork: Resource temporarily unavailable`）；命名空间 provider 契约与运行时无关，补丁模式可移植到任何 Cygwin 系 `msys-2.0.dll`。
+- **获取与使用**：安装仓库根目录的插件包，新建会话选择 `bash-ucrt64` preset，并按 README 完成 patched runtime 的构建/部署步骤。
 
-**怎么读。** 五分钟：概述、2.1、2.3。评审方案：2.2–3.4 与第 10 节。复现：第 9 节与附录 C。最长的是第 6 节——那是调试日志，不是规格说明。
+**怎么读。** 五分钟：概述、2.1、2.3。实现细节：2.2–4 与第 10 节。复现：第 9 节与附录 C。最长的是第 6 节——那是调试日志，不是规格说明。
 
-目录：[0 设备环境](#0-设备环境) · [1 问题](#1-问题) · [2 方案架构](#2-方案架构) ·
+目录：[0 设备环境](#0-设备环境) · [1 问题](#1-问题) · [2 实现架构](#2-实现架构) ·
 [3 沙箱侧](#3-沙箱侧) · [4 运行时侧](#4-运行时侧) · [5 日志框架](#5-日志框架) ·
 [6 迭代记录](#6-迭代记录) · [7 结果](#7-结果) · [8 泛化](#8-泛化任何自带的-msys2cygwin-运行时包括-git-for-windows) ·
-[9 复现步骤](#9-复现步骤) · [10 开放问题](#10-开放问题) · [附录 C 证据索引](#附录-c--证据索引)
+[9 复现步骤](#9-复现步骤) · [10 设计说明](#10-设计说明) · [附录 C 证据索引](#附录-c--证据索引)
 
 ---
 
 ## 0. 设备环境
+
+以下诊断证据采集自 DSH 0.2.3-alpha.4（原始验证机器）；插件发布面向 DSH 0.3.0-rc.2。
 
 ### 0.1 宿主机
 
@@ -55,7 +57,7 @@
 | 临时目录 | 每次会话获得私有 `TMP`，调用结束即删除 |
 | 测试仓库 | 每次运行创建 `r1`：`git init` + 一个空提交 |
 
-复现需要：带 provider 扩展点的 DSH 构建、隔离根内打过补丁的 `msys-2.0.dll`、受限 UCRT64 会话。
+复现需要：受支持的 DSH 构建（已验证 `0.3.0-rc.2`）、隔离根内打过补丁的 `msys-2.0.dll`、运行在 `bash-ucrt64` preset 的受限 UCRT64 会话。
 
 ---
 
@@ -99,9 +101,9 @@ Cygwin 创建的是 Object Manager 对象（section、命名管道、符号链�
 
 ---
 
-## 2. 方案架构
+## 2. 实现架构
 
-### 2.1 两半结构
+### 2.1 组成与职责
 
 ```mermaid
 flowchart LR
@@ -119,14 +121,14 @@ flowchart LR
   M -->|"用 capability SID 创建<br/>section、管道、符号链接"| K["Object Manager<br/>私有命名空间"]
 ```
 
-两半缺一不可：
+两侧缺一不可：
 
 - 宿主进程里的插件既不能给 restricting 列表追加 SID（令牌已生成），也不能替子进程创建命名空间，更无法在子进程启动后修补环境；
 - 只有运行时补丁也不行：它没有一个可信的 SID 与命名空间根来源，而绝不应从不可信环境里接受这两个值。
 
 ### 2.2 生命周期
 
-1. 策略携带 `privateNamespaceProvider: "<模块 specifier>"`；
+1. 插件的 bash executor 在每次调用的 sandbox policy 中携带 `privateNamespaceProvider: "<模块 specifier>"`；
 2. runner 导入 provider，校验 `contractVersion === 1`，调用 `describe({ logonSid, userSidText })`；
 3. 核心转换 capability SID、用 provider 的 SDDL 创建私有命名空间、把根句柄复制为可继承、展开环境里的 `{handle}`；
 4. 子进程（bash）带着该环境启动；`exec` 把变量保留在 spawn 信息中，`fork` 继承 Win32 环境块；
@@ -175,7 +177,7 @@ sequenceDiagram
 | restricting SID | 该列表中的一项；两次检查都必须授予 |
 | capability SID | 每次执行随机生成的 SID，授予命名空间并加入 restricting 列表；**不是** Windows 应用能力 SID（`S-1-15-3-…`） |
 | 私有命名空间 | 每次执行创建的 Object Manager 目录；不使用 `\BaseNamedObjects` |
-| provider 扩展点 | 沙箱向外部索取该身份的接口 |
+| 命名空间 provider | 描述每次执行的身份、命名空间与子进程环境的策略模块 |
 
 ---
 
@@ -798,13 +800,13 @@ fork: Resource temporarily unavailable
 
 | 部分 | 是否泛化 | 说明 |
 | --- | --- | --- |
-| 沙箱扩展点（身份 + 命名空间 + 环境） | **是** | 与运行时无关，任何 provider 都能描述自己的命名空间策略 |
+| 命名空间 provider 契约（身份 + 命名空间 + 环境） | **是** | 与运行时无关，任何 provider 都能描述自己的命名空间策略 |
 | 对象模型分析（section、管道、符号链接） | **是** | Cygwin 的对象集合相同 |
 | `exec` → `fork` 环境结论 | **是** | 每个 Cygwin 系运行时都是同一套环境模型 |
 | 具体的 `msys-2.0.dll` 补丁 | 否 | 与版本相关，需要 rebase 到 Git 自带运行时的源码 |
 | 补丁模式（DACL + 失败关闭 PID + fork 前导出） | **是** | 约六个小 hunk |
 
-因此实际主张是：**沙箱侧一个扩展点，运行时侧一套补丁模式**，同一类「受限令牌破坏自带 shell」的故障对 Git for Windows 同样消失。这比「MSYS2 能用了」更强：任何自带 Cygwin shell 的工具（Git for Windows、MSYS2 本身、Cygwin 安装）都可以在不放开沙箱的前提下被支持。
+因此实际主张是：**沙箱侧一个命名空间 provider 契约，运行时侧一套补丁模式**，同一类「受限令牌破坏自带 shell」的故障对 Git for Windows 同样消失。这比「MSYS2 能用了」更强：任何自带 Cygwin shell 的工具（Git for Windows、MSYS2 本身、Cygwin 安装）都可以在不放开沙箱的前提下被支持。
 
 把补丁移植到 Git for Windows 需要把 hunk rebase 到它自己的 `msys-2.0.dll` 源码，并重跑同一套探针；补丁与版本相关，诊断结论不相关。
 
@@ -812,13 +814,12 @@ fork: Resource temporarily unavailable
 
 ## 9. 复现步骤
 
-1. 用补丁构建运行时（`clean` 或 `DSH_RUNTIME_PATCH_VARIANT=dev`）；
-2. 用带 provider 扩展点的 DSH 构建，配置
-   `privateNamespaceProvider: "<plugin>/msys2-namespace.mjs"`；
+1. 用仓库脚本构建并部署 patched runtime（`scripts/xmake-msys2-runtime.sh`、`scripts/deploy-msys2-runtime.sh`；诊断版设置 `DSH_RUNTIME_PATCH_VARIANT=dev`）。
+2. 把仓库根目录的插件包安装到 DSH profile，新建会话并选择 `bash-ucrt64` agent preset；该 preset 的 executor 会为受限调用提供 `privateNamespaceProvider`。
 3. 在受限 UCRT64 会话中执行：
 
 ```bash
-/usr/bin/perl integrations/dsh/msys2-private-namespace/check-fork-pid.pl
+/usr/bin/perl scripts/msys2-runtime/check-fork-pid.pl
 git init -q r1 && git -C r1 -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m init
 git ls-remote r1
 git clone r1 c1
@@ -828,12 +829,12 @@ git clone r1 c1
 
 ---
 
-## 10. 开放问题
+## 10. 设计说明
 
-1. provider 扩展点是否是合适的形态？还是核心应接受更通用的 capability provider，以覆盖未来 MSYS2 之外的场景？
-2. 接口应放在 Windows ACL 沙箱包内，还是沙箱服务定义包？
-3. provider 是否只应通过 policy 传递，而不是 runner 参数？
-4. 是否欢迎针对扩展点、进程启动器的句柄继承以及本文的 PR？
+1. MSYS2 专属策略保留在插件的 provider 模块（`msys2-namespace.mjs`）中；沙箱只携带通用的 capability SID、命名空间描述与子进程环境契约。
+2. 接口放在 Windows ACL 沙箱侧：它描述的是每次执行的对象命名空间，而非 MSYS2 专属行为。
+3. provider 通过每次调用的 sandbox policy 传递给 runner，因此作用域仅限本次请求的命令。
+4. 运行时补丁锁定在已验证的 `msys2-runtime` 版本；当 patched runtime marker 或配置的哈希校验失败时，插件 fail closed。
 
 ---
 
@@ -842,21 +843,23 @@ git clone r1 c1
 | 区域 | 文件 |
 | --- | --- |
 | 运行时 | `fork.cc`、`mm/shared.cc`、`pinfo.cc`、`sigproc.cc`、`fhandler/pipe.cc`、`fhandler/socket_unix.cc`、`local_includes/security.h` |
-| 沙箱 | `sandbox-windows-acl/src/private-namespace.ts`、`runner.ts`、`index.ts`；`sandbox-local/src/index.ts`；`sandbox/src/index.ts`；`win32-process/src/process.ts` |
-| provider | `bash-ucrt64/msys2-namespace.mjs` |
+| 插件 | `index.js`、`presets.js`、`preset-source.js`、`preset-data.js`、`prompt.js`、`msys2-namespace.mjs`、`cordis.patch.yml` |
+
+插件不修改 DSH 源码；使用 DSH 的 agent preset API 与 Windows ACL 沙箱已有的私有命名空间支持。
 
 ## 附录 B —— 已知限制
 
-- 0.3.0-rc.1 的移植通过了类型检查与 `private-namespace` 单测，但尚未做端到端验证；当前运行版本仍是 0.2.3。
-- `sandbox-local` 的 `local.spec` 被 0.3.0-rc.1 的 vitest 项目配置排除，未运行。
+- preset 实现的单元测试已通过；仍需在新建的 `bash-ucrt64` preset 会话上完成端到端验证。
+- 运行时补丁锁定在 `msys2-runtime` 3.6.12；更新运行时版本需要 rebase。
 - AF_UNIX 那处改动未验证（见第 5 步）。
-- Git for Windows 需要它自己的运行时补丁；仅靠扩展点不能修复它。
+- Git for Windows 需要它自己的运行时补丁。
+- 第一版仅注册 `bash-ucrt64` preset（跟随 shipped `standard` 组合）；`minimal` / `ptc` 与 persistent shell 尚未启用。
 
 ---
 
 ## 附录 C —— 证据索引
 
-上文引用的每条日志及其来源。"存档日志"指从某次运行中复制出来的 `dsh-diag.log`，归档副本在参考实现的 `logs/` 目录。
+上文引用的每条日志及其来源。"存档日志"指从某次运行中复制出来的 `dsh-diag.log`，归档副本在本仓库的 `docs/history/logs/` 目录。
 
 | 引用 | 来源 |
 | --- | --- |
@@ -886,6 +889,6 @@ git clone r1 c1
 
 ---
 
-## 参考实现
+## 插件仓库
 
-本文讨论的全部内容——运行时补丁与诊断版、DSH provider 扩展点补丁、带 `msys2-namespace` provider 的 `bash-ucrt64` 插件、回归探针、归档日志，以及本文的中英两版——都已发布在 <https://github.com/HuanzuoSP/dsh-msys2-sandbox>。
+本文讨论的全部内容——`bash-ucrt64` 插件包、运行时补丁与诊断版、构建/部署脚本、回归探针、归档日志，以及本文的中英两版——都已发布在 <https://github.com/HuanzuoSP/dsh-bash-ucrt64>。
