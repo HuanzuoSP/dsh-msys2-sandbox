@@ -14,7 +14,7 @@ import {
 } from './index.js'
 import { describeShellEnvironment } from './prompt.js'
 
-const WORKSPACE = 'D:\\work\\ws'
+const WORKSPACE = 'C:\\work\\ws'
 const DENIAL = 'access is denied'
 const RUNNER_FATAL = 'windows-acl-run:'
 
@@ -114,15 +114,15 @@ function makeExecutor({ root = makeFakeRoot(), config = {}, ...contextOptions } 
 }
 
 test('ucrt64Env sets the selected UCRT64 prefix, PATH and GOROOT', () => {
-  const env = ucrt64Env('D:\\codex\\msys2-dsh-fresh', 'C:\\Windows\\System32')
+  const env = ucrt64Env('C:\\msys64', 'C:\\Windows\\System32')
   assert.equal(env.DSH_MSYS2_PRIVATE_NAMESPACE, undefined)
   assert.equal(env.MSYSTEM, 'UCRT64')
-  assert.equal(env.MSYSTEM_PREFIX, 'D:/codex/msys2-dsh-fresh/ucrt64')
-  assert.equal(env.MINGW_PREFIX, 'D:/codex/msys2-dsh-fresh/ucrt64')
-  assert.equal(env.GOROOT, 'D:/codex/msys2-dsh-fresh/ucrt64/lib/go')
+  assert.equal(env.MSYSTEM_PREFIX, 'C:/msys64/ucrt64')
+  assert.equal(env.MINGW_PREFIX, 'C:/msys64/ucrt64')
+  assert.equal(env.GOROOT, 'C:/msys64/ucrt64/lib/go')
   const entries = env.PATH.split(';')
-  assert.equal(entries[0], 'D:\\codex\\msys2-dsh-fresh\\ucrt64\\bin')
-  assert.equal(entries[1], 'D:\\codex\\msys2-dsh-fresh\\usr\\bin')
+  assert.equal(entries[0], 'C:\\msys64\\ucrt64\\bin')
+  assert.equal(entries[1], 'C:\\msys64\\usr\\bin')
   assert.equal(entries.at(-1), 'C:\\Windows\\System32')
 })
 

@@ -15,6 +15,6 @@ export function describeShellEnvironment() {
   return [
     "This session's `bash` tool runs MSYS2 UCRT64 bash on Windows; use bash syntax.",
     'Inside MSYS2 tools, POSIX paths such as `/d/...` work; `/tmp` is the MSYS2 root tmp directory (`<msys2Root>\\tmp`), not the DSH session temp directory.',
-    'DSH host tools (`read`, `grep`, `glob`, `edit`) accept Windows native paths (`D:\\...`) or workspace-relative paths only; pass native paths across that boundary.',
+    'DSH host tools (`read`, `grep`, `glob`, `edit`) accept Windows native paths (`C:\\...`) or workspace-relative paths only; pass native paths across that boundary.',
   ].join('\n')
 }

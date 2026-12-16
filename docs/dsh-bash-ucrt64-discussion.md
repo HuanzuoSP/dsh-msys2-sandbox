@@ -4,8 +4,16 @@ Status: plugin release (v0.2.0). The `bash-ucrt64` agent preset, its independent
 sandboxed executor, the MSYS2 runtime patch and its build/deploy scripts live at
 the repository root; this write-up records the architecture, implementation and
 diagnostic evidence behind them.
+
+Current compatibility note (2026-12-17): the plugin architecture does not require
+DSH source changes, and preset registration works on the stock official DSH
+0.3.0-rc.2 build. Its sandbox core lacks the private-namespace provider
+extension, so confined execution fails on that unpatched build (only
+`danger-full-access` works). The active DSH core patch is maintained at
+`patches/dsh-core/0001-dsh-provider-seam.patch` and must be applied to the DSH
+build for confined mode.
 Repository: <https://github.com/HuanzuoSP/dsh-bash-ucrt64> — plugin package, runtime patch (clean and diagnostic),
-build scripts, probes, this write-up, and the archived diagnostic logs.
+build scripts, probes, this write-up, and the diagnostic logs.
 Scope: Windows 10/11, DSH Desktop, Windows ACL sandbox (`WRITE_RESTRICTED`), MSYS2 UCRT64, git 2.56.1.
 
 ## Topic
@@ -62,15 +70,14 @@ Contents: [0 Environment](#0-environment) · [1 Problem](#1-problem) ·
 
 ## 0. Environment
 
-The diagnostic evidence below was collected on DSH 0.2.3-alpha.4 (the original
-verified machine); the plugin release targets DSH 0.3.0-rc.2.
+The diagnostic evidence below was collected on DSH 0.2.3-alpha.4; the plugin
+release targets DSH 0.3.0-rc.2.
 
 ### 0.1 Host
 
 | Item | Value |
 | --- | --- |
-| OS | Windows 10 Pro for Workstations, build 26100.4652, x64 |
-| CPU | Intel64 Family 6 Model 141 Stepping 1, GenuineIntel |
+| OS | Windows 10/11 x64 |
 | DSH | 0.2.3-alpha.4 (DSH Desktop, Electron 44.11.5) |
 | Node / pnpm | `v24.22.3` / `11.28.5` |
 | git on the host | `2.54.0.windows.1` (Git for Windows; only the sandboxed runtime matters) |
@@ -79,7 +86,7 @@ verified machine); the plugin release targets DSH 0.3.0-rc.2.
 
 | Item | Value |
 | --- | --- |
-| Root | `D:\codex\msys2-dsh-fresh` (a self-contained MSYS2 tree, not on the host `PATH`) |
+| Root | `<isolated-msys2-root>` (a self-contained MSYS2 tree, not on the host `PATH`) |
 | Shell | UCRT64 `bash.exe` from that root |
 | Runtime | `msys2-runtime-3.6.12-1`; `msys-2.0.dll` version `3.6.12-50c44b7c03c8a3298dc838b8768973e2020b9ed6` |
 | Deployed build | clean patch; sha256 `c4c3a1b3bf197c464130e5b19efc17e9e7eef061324a97279be42c41a039d04b` |
@@ -91,8 +98,10 @@ verified machine); the plugin release targets DSH 0.3.0-rc.2.
 | Temp | each session receives a private `TMP` that is removed when the call ends |
 | Test repository | `r1` created per run: `git init`, one empty commit |
 
-Reproduction requires a supported DSH build (0.3.0-rc.2 verified), a patched
-`msys-2.0.dll` inside the isolated root, and a confined UCRT64 session.
+Reproduction requires the DSH core provider extension point patch
+(`patches/dsh-core/0001-dsh-provider-seam.patch`) applied to the DSH build
+(stock official 0.3.0-rc.2 does not include it), a patched `msys-2.0.dll`
+inside the isolated root, and a confined UCRT64 session.
 
 ---
 
@@ -710,7 +719,7 @@ permission error, although step 1 had fixed the crash.
 
 **Debugging.** The earliest diagnostic build only recorded `DSHPIPE close`; the
 `sa=` field was added when the create path itself was instrumented, so there is
-no archived "before" log line for this step. What the archive does contain is the
+no stored "before" log line for this step. What the logs do contain is the
 post-fix create record:
 
 ```
@@ -967,10 +976,15 @@ the diagnosis is not.
 1. Build and deploy the patched runtime with the repository scripts
    (`scripts/xmake-msys2-runtime.sh`, `scripts/deploy-msys2-runtime.sh`;
    diagnostic build with `DSH_RUNTIME_PATCH_VARIANT=dev`).
-2. Install the plugin package at the repository root into a DSH profile and
+2. Apply the active DSH core provider extension point patch
+   (`patches/dsh-core/0001-dsh-provider-seam.patch`) to the DSH source/build
+   used for the runtime.
+3. Install the plugin package at the repository root into a DSH profile and
    create a session selecting the `bash-ucrt64` agent preset. The preset's
    executor supplies `privateNamespaceProvider` for confined calls.
-3. In a confined UCRT64 session:
+4. In a confined UCRT64 session on a DSH build with
+   `patches/dsh-core/0001-dsh-provider-seam.patch` applied (stock official
+   0.3.0-rc.2 lacks it):
 
 ```bash
 /usr/bin/perl scripts/msys2-runtime/check-fork-pid.pl
@@ -1003,15 +1017,25 @@ Expected: probe `rc=0`, `ls-remote rc=0`, `clone ok`.
 | Area | Files |
 | --- | --- |
 | runtime | `fork.cc`, `mm/shared.cc`, `pinfo.cc`, `sigproc.cc`, `fhandler/pipe.cc`, `fhandler/socket_unix.cc`, `local_includes/security.h` |
-| plugin | `index.js`, `presets.js`, `preset-source.js`, `preset-data.js`, `prompt.js`, `msys2-namespace.mjs`, `cordis.patch.yml` |
+| dsh-core | `patches/dsh-core/0001-dsh-provider-seam.patch`: `sandbox-windows-acl`, `sandbox-local`, `sandbox`, `win32-process` provider extension point |
+| plugin | `host.js`, `index.js`, `presets.js`, `preset-source.js`, `preset-data.js`, `client.js`, `prompt.js`, `msys2-namespace.mjs`, `cordis.patch.yml` |
 
-The plugin does not modify DSH source; it uses the DSH agent preset API and the
-Windows ACL sandbox's existing private-namespace support.
+The plugin architecture does not modify DSH source; it uses the DSH agent preset
+API. A confined runtime also requires the active DSH core provider extension point patch
+maintained in `patches/dsh-core/`, applied to the DSH build; the stock official
+0.3.0-rc.2 does not include it.
 
 ## Appendix B — known limitations
 
 - The preset implementation's unit tests pass; end-to-end verification on a
   fresh `bash-ucrt64` preset session is still required.
+- Stock official DSH `0.3.0-rc.2` lacks the provider extension point, so confined
+  `bash-ucrt64` execution fails there (`couldn't create signal pipe, Win32
+  error 5`). The preset can be registered and `danger-full-access` works. This
+  is a missing runtime patch on the stock build; the active DSH core patch is
+  maintained in `patches/dsh-core/` and must be applied to the DSH build.
+- The runtime build scripts were verified end-to-end on a clean MSYS2 UCRT64
+  toolchain (package build and deploy dry-run).
 - The runtime patch is pinned to `msys2-runtime` 3.6.12; newer runtime versions
   need a rebase.
 - The AF_UNIX change is unverified (see step 5).
@@ -1024,8 +1048,8 @@ Windows ACL sandbox's existing private-namespace support.
 
 ## Appendix C — evidence map
 
-Every log line quoted above, and where it comes from. "Archived run log" means a
-`dsh-diag.log` copied out of a run; the archived copies are in this repository's
+Every log line quoted above, and where it comes from. "Stored run log" means a
+`dsh-diag.log` copied out of a run; the copies are in this repository's
 `docs/history/logs/` directory.
 
 | Quote | Source |
@@ -1041,8 +1065,8 @@ Every log line quoted above, and where it comes from. "Archived run log" means a
 | `DSHWINPID create winpid=36384 cygpid=1131 status=0x0 sd=capability` | dsh-cpid2.log:99 |
 | `DSHCPID alloc pid=1420 status=0xC0000034 src=1420` | dsh-cpid2.log:117 |
 | `DSHFORK parent winpid=37588 child_pid=1422` … `create winpid=42876 cygpid=1422` | dsh-cpid2.log:132-136 |
-| `DSHSOCKPIPE` | **absent from every archived log** (supports step 5) |
-| `DSHWRITE` | **absent from every archived log** |
+| `DSHSOCKPIPE` | **absent from every stored log** (supports step 5) |
+| `DSHWRITE` | **absent from every stored log** |
 | `DSHFORK hold-fail` | **absent** (the hold-everything branch never fired) |
 | `DSH namespace handle: not requested` | console/strace of the failing run, **not** in `dsh-diag.log` |
 | `cannot resolve Cygwin pid` | console/strace, **not** in `dsh-diag.log` |
@@ -1053,7 +1077,7 @@ Three cross-checks worth recording:
 1. the three `winpid`/`query`/`parent` lines in step 6 is taken from the same run, so
    "link created and queried successfully, yet fork failed" is one trace, not a
    concatenation of runs;
-2. the absence of `DSHSOCKPIPE` and `DSHWRITE` across every archived log is
+2. the absence of `DSHSOCKPIPE` and `DSHWRITE` across every stored log is
    positive evidence for the step 5 conclusion;
 3. the step 4 "before" state has no log line, and the document says so instead of
    implying one.
@@ -1064,5 +1088,5 @@ Three cross-checks worth recording:
 
 Everything discussed here — the `bash-ucrt64` plugin package, the runtime patch
 and its diagnostic variant, the build/deploy scripts, the regression probes, the
-archived logs, and both language versions of this write-up — is published at
+stored logs, and both language versions of this write-up — is published at
 <https://github.com/HuanzuoSP/dsh-bash-ucrt64>.

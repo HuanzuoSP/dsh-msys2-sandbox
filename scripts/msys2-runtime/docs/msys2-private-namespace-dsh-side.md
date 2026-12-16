@@ -4,7 +4,7 @@
 > **① 为每次受限执行造一个私有对象命名空间；② 生成一把只属于这次执行的随机"钥匙"（capability SID）；③ 把"房间句柄 + 钥匙 + opt-in 标记"通过继承句柄和环境变量交给 bash。**
 > 运行时补丁（见 [`msys2-private-namespace-code-analysis.md`](msys2-private-namespace-code-analysis.md)）负责在每个对象 DACL 里用这把钥匙；两边只通过**一个继承句柄 + 三行环境变量**耦合。
 
-> 这套 DSH 侧改动的插件化方案见 [`dsh-sandbox-private-namespace-provider-rfc.md`](dsh-sandbox-private-namespace-provider-rfc.md)。
+> 这套 DSH 侧改动的插件化方案见 [`dsh-sandbox-private-namespace-provider-rfc.md`](../../../docs/dsh-sandbox-private-namespace-provider-rfc.md)；其 active DSH core 补丁在 [`patches/dsh-core/0001-dsh-provider-seam.patch`](../../../patches/dsh-core/0001-dsh-provider-seam.patch)（应用说明见 [`patches/dsh-core/README.md`](../../../patches/dsh-core/README.md)）。
 
 涉及代码：
 
@@ -19,7 +19,7 @@
 | `packages/bash-ucrt64/index.js` | 插件：argv 重定向、UCRT64 环境、防伪造、策略开关（写入 `privateNamespaceProvider`） |
 | `packages/bash-ucrt64/msys2-namespace.mjs` | MSYS2 专属策略：随机 capability SID、SDDL、`DSH_MSYS_*` 环境条目 |
 
-> 2026-12-13 更新：沙箱核心已改为 provider 扩展点（见 [RFC](dsh-sandbox-private-namespace-provider-rfc.md)）。`msys2-namespace.mjs` 以 `export const provider = { contractVersion, describe }` 暴露；runner 用 `--private-namespace-provider <file URL>` 加载，核心负责创建命名空间并把 capability SID 放进 restricting 列表。端到端探针与完整 smoke 已通过（`marker=1`、随机 SID、fork/exec/命令替换/管道全部成功）。
+> 2026-12-13 更新：沙箱核心已改为 provider 扩展点（见 [RFC](../../../docs/dsh-sandbox-private-namespace-provider-rfc.md)）。`msys2-namespace.mjs` 以 `export const provider = { contractVersion, describe }` 暴露；runner 用 `--private-namespace-provider <file URL>` 加载，核心负责创建命名空间并把 capability SID 放进 restricting 列表。端到端探针与完整 smoke 已通过（`marker=1`、随机 SID、fork/exec/命令替换/管道全部成功）。
 
 ---
 

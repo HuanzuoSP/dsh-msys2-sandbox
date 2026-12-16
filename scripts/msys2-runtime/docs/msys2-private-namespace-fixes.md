@@ -137,7 +137,7 @@ Cygwin strace 的帮助写得很清楚：
 ### 解决
 
 ```bash
-exec /usr/bin/strace -o /d/codex/paletteGenerator/fork-child-nof.strace \
+exec /usr/bin/strace -o /tmp/fork-child-nof.strace \
   /usr/bin/bash.exe -c '( printf "child-ok\n" )'
 ```
 
@@ -149,7 +149,7 @@ exec /usr/bin/strace -o /d/codex/paletteGenerator/fork-child-nof.strace \
 
 ```text
 --- Process 36088 created
---- Process 36088 loaded D:\codex\msys2-dsh-fresh\usr\bin\msys-2.0.dll
+--- Process 36088 loaded <msys2-root>\usr\bin\msys-2.0.dll
     0       0 [main] bash (36088) Program name: …\bash.exe
 11533   11825 [main] bash (36088) sigprocmask: 0 = sigprocmask(...)
   207   12032 [main] bash (36088) child_copy: cygheap - hp 0x2D8 … res 1
@@ -266,7 +266,7 @@ bash scripts/xmake-msys2-runtime.sh --install   # 构建 + 部署
 
 - `xmake msys2-runtime -h` 列出 `-c, --check` 与 `-i, --install`。
 - `msys2_runtime.lua` 通过 luajit 语法检查。
-- 改动已合并到 `D:\codex\dsh-codex-agent` 并提交（`5f3774b`、`0219443`）。
+- 改动已合并到 DSH 集成仓库并提交（`5f3774b`、`0219443`）。
 
 ---
 
@@ -288,7 +288,7 @@ bash scripts/xmake-msys2-runtime.sh --install   # 构建 + 部署
 ### 下一步（一次跑完）
 
 ```bash
-cd /d/codex/dsh-codex-agent
+cd <dsh-integration-repo>
 bash scripts/xmake-msys2-runtime.sh --install
 ```
 
@@ -299,7 +299,7 @@ bash scripts/xmake-msys2-runtime.sh --install
 ```text
 PASS  UCRT64 environment selected
 PASS  MSYS2 root can be resolved from MSYSTEM_PREFIX
-PASS  active root matches /d/codex/msys2-dsh-fresh
+PASS  active root matches <isolated-msys2-root>
 PASS  DSH restricted-mode namespace marker, handle, and capability SID are present
 PASS  Bash can fork a subshell
 PASS  child Bash starts and inherits UCRT64

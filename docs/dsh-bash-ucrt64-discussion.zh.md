@@ -1,6 +1,9 @@
 # 插件发布：dsh-bash-ucrt64 —— DSH 的 MSYS2 UCRT64 bash agent preset
 
 状态：插件发布（v0.2.0）。`bash-ucrt64` agent preset、独立沙箱化 executor、MSYS2 运行时补丁及构建/部署脚本位于仓库根目录；本文记录其架构、实现与诊断证据。
+
+当前兼容性说明（2026-12-17）：插件架构本身不依赖修改 DSH 源码，preset 注册在官方安装的 DSH 0.3.0-rc.2 上可以成功。该官方构建的沙箱核心缺少私有命名空间 provider 扩展点，因此未打补丁构建上的受限执行失败（只有 `danger-full-access` 可用）。active DSH core 补丁维护在 `patches/dsh-core/0001-dsh-provider-seam.patch`，受限模式需要把它应用到 DSH 构建。
+
 仓库：<https://github.com/HuanzuoSP/dsh-bash-ucrt64> —— 插件包、运行时补丁（正式/诊断两版）、构建脚本、探针、本文以及归档的诊断日志。
 范围：Windows 10/11、DSH Desktop、Windows ACL 沙箱（`WRITE_RESTRICTED`）、MSYS2 UCRT64、git 2.56.1。
 
@@ -29,14 +32,13 @@
 
 ## 0. 设备环境
 
-以下诊断证据采集自 DSH 0.2.3-alpha.4（原始验证机器）；插件发布面向 DSH 0.3.0-rc.2。
+以下诊断证据采集自 DSH 0.2.3-alpha.4；插件发布面向 DSH 0.3.0-rc.2。
 
 ### 0.1 宿主机
 
 | 项 | 值 |
 | --- | --- |
-| 系统 | Windows 10 Pro for Workstations，build 26100.4652，x64 |
-| CPU | Intel64 Family 6 Model 141 Stepping 1, GenuineIntel |
+| 系统 | Windows 10/11 x64 |
 | DSH | 0.2.3-alpha.4（DSH Desktop，Electron 44.11.5） |
 | Node / pnpm | `v24.22.3` / `11.28.5` |
 | 宿主机 git | `2.54.0.windows.1`（Git for Windows；真正参与故障的不是它） |
@@ -45,7 +47,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 根目录 | `D:\codex\msys2-dsh-fresh`（自包含的 MSYS2 树，不在宿主机 `PATH` 上） |
+| 根目录 | `<isolated-msys2-root>`（自包含的 MSYS2 树，不在宿主机 `PATH` 上） |
 | Shell | 该根目录内的 UCRT64 `bash.exe` |
 | 运行时 | `msys2-runtime-3.6.12-1`；`msys-2.0.dll` 版本 `3.6.12-50c44b7c03c8a3298dc838b8768973e2020b9ed6` |
 | 部署构建 | 正式补丁；sha256 `c4c3a1b3bf197c464130e5b19efc17e9e7eef061324a97279be42c41a039d04b` |
@@ -57,7 +59,7 @@
 | 临时目录 | 每次会话获得私有 `TMP`，调用结束即删除 |
 | 测试仓库 | 每次运行创建 `r1`：`git init` + 一个空提交 |
 
-复现需要：受支持的 DSH 构建（已验证 `0.3.0-rc.2`）、隔离根内打过补丁的 `msys-2.0.dll`、运行在 `bash-ucrt64` preset 的受限 UCRT64 会话。
+复现需要：带私有命名空间 provider 支持的 DSH 构建（官方 0.3.0-rc.2 不具备）、隔离根内打过补丁的 `msys-2.0.dll`、运行在 `bash-ucrt64` preset 的受限 UCRT64 会话。
 
 ---
 
@@ -601,7 +603,7 @@ DSH namespace marker: len 1 value '1'
 
 **现象。** 第 1 步修好崩溃后，命令替换与管道仍然没有输出或报权限错误。
 
-**调试。** 最早的诊断构建只记录 `DSHPIPE close`，`sa=` 字段是后来给创建路径加日志时才出现的，因此本步没有存档的「修复前」日志行。存档里有的是修复后的创建记录：
+**调试。** 最早的诊断构建只记录 `DSHPIPE close`，`sa=` 字段是后来给创建路径加日志时才出现的，因此本步没有保存「修复前」日志行。现有日志里是修复后的创建记录：
 
 ```
 DSHPIPE close handle=0x484                                                 (dsh-diag.log，早期构建)
@@ -815,8 +817,9 @@ fork: Resource temporarily unavailable
 ## 9. 复现步骤
 
 1. 用仓库脚本构建并部署 patched runtime（`scripts/xmake-msys2-runtime.sh`、`scripts/deploy-msys2-runtime.sh`；诊断版设置 `DSH_RUNTIME_PATCH_VARIANT=dev`）。
-2. 把仓库根目录的插件包安装到 DSH profile，新建会话并选择 `bash-ucrt64` agent preset；该 preset 的 executor 会为受限调用提供 `privateNamespaceProvider`。
-3. 在受限 UCRT64 会话中执行：
+2. 把 active DSH core provider 扩展点补丁（`patches/dsh-core/0001-dsh-provider-seam.patch`）应用到用于运行时的 DSH 源码/构建。
+3. 把仓库根目录的插件包安装到 DSH profile，新建会话并选择 `bash-ucrt64` agent preset；该 preset 的 executor 会为受限调用提供 `privateNamespaceProvider`。
+4. 在已应用 `patches/dsh-core/0001-dsh-provider-seam.patch` 的 DSH 构建上的受限 UCRT64 会话中执行（官方 0.3.0-rc.2 不包含该补丁）：
 
 ```bash
 /usr/bin/perl scripts/msys2-runtime/check-fork-pid.pl
@@ -843,13 +846,16 @@ git clone r1 c1
 | 区域 | 文件 |
 | --- | --- |
 | 运行时 | `fork.cc`、`mm/shared.cc`、`pinfo.cc`、`sigproc.cc`、`fhandler/pipe.cc`、`fhandler/socket_unix.cc`、`local_includes/security.h` |
-| 插件 | `index.js`、`presets.js`、`preset-source.js`、`preset-data.js`、`prompt.js`、`msys2-namespace.mjs`、`cordis.patch.yml` |
+| dsh-core | `patches/dsh-core/0001-dsh-provider-seam.patch`：`sandbox-windows-acl`、`sandbox-local`、`sandbox`、`win32-process` provider 扩展点 |
+| 插件 | `host.js`、`index.js`、`presets.js`、`preset-source.js`、`preset-data.js`、`client.js`、`prompt.js`、`msys2-namespace.mjs`、`cordis.patch.yml` |
 
-插件不修改 DSH 源码；使用 DSH 的 agent preset API 与 Windows ACL 沙箱已有的私有命名空间支持。
+插件架构不修改 DSH 源码；使用 DSH 的 agent preset API。受限运行时还需要本仓库 `patches/dsh-core/` 维护的 active DSH core provider 扩展点补丁，并应用到 DSH 构建；官方 stock 0.3.0-rc.2 不包含该补丁。
 
 ## 附录 B —— 已知限制
 
 - preset 实现的单元测试已通过；仍需在新建的 `bash-ucrt64` preset 会话上完成端到端验证。
+- 官方 DSH `0.3.0-rc.2` 缺少 provider 扩展点，因此该 stock 构建上的受限 `bash-ucrt64` 执行失败（`couldn't create signal pipe, Win32 error 5`）。preset 可以注册、`danger-full-access` 可用；这是 stock 构建缺少运行时补丁。active DSH core 补丁维护在 `patches/dsh-core/`，需要把它应用到 DSH 构建。
+- 运行时构建脚本已在干净的 MSYS2 UCRT64 工具链上完成端到端验证（包构建与部署 dry-run）。
 - 运行时补丁锁定在 `msys2-runtime` 3.6.12；更新运行时版本需要 rebase。
 - AF_UNIX 那处改动未验证（见第 5 步）。
 - Git for Windows 需要它自己的运行时补丁。
@@ -859,7 +865,7 @@ git clone r1 c1
 
 ## 附录 C —— 证据索引
 
-上文引用的每条日志及其来源。"存档日志"指从某次运行中复制出来的 `dsh-diag.log`，归档副本在本仓库的 `docs/history/logs/` 目录。
+上文引用的每条日志及其来源。"诊断日志"指从某次运行中复制出来的 `dsh-diag.log`，副本在本仓库的 `docs/history/logs/` 目录。
 
 | 引用 | 来源 |
 | --- | --- |
@@ -874,8 +880,8 @@ git clone r1 c1
 | `DSHWINPID create winpid=36384 cygpid=1131 status=0x0 sd=capability` | dsh-cpid2.log:99 |
 | `DSHCPID alloc pid=1420 status=0xC0000034 src=1420` | dsh-cpid2.log:117 |
 | `DSHFORK parent winpid=37588 child_pid=1422` … `create winpid=42876 cygpid=1422` | dsh-cpid2.log:132-136 |
-| `DSHSOCKPIPE` | **所有存档日志中均不存在**（支持第 5 步结论） |
-| `DSHWRITE` | **所有存档日志中均不存在** |
+| `DSHSOCKPIPE` | **所有诊断日志中均不存在**（支持第 5 步结论） |
+| `DSHWRITE` | **所有诊断日志中均不存在** |
 | `DSHFORK hold-fail` | **不存在**（hold-everything 分支从未触发） |
 | `DSH namespace handle: not requested` | 失败运行的控制台/跟踪，**不在** `dsh-diag.log` |
 | `cannot resolve Cygwin pid` | 控制台/跟踪，**不在** `dsh-diag.log` |
@@ -884,7 +890,7 @@ git clone r1 c1
 三条值得记录的交叉验证结论：
 
 1. 第 6 步的 `winpid` / `query` / `parent` 三行取自**同一次运行**，因此「链接建好、查询成功，fork 仍失败」是同一份 trace，不是多次运行的拼接；
-2. `DSHSOCKPIPE` 与 `DSHWRITE` 在所有存档日志中都不存在，这是第 5 步结论的**正面证据**；
+2. `DSHSOCKPIPE` 与 `DSHWRITE` 在所有诊断日志中都不存在，这是第 5 步结论的**正面证据**；
 3. 第 4 步的「修复前」状态没有日志行，文档如实说明，而不是暗示它存在。
 
 ---

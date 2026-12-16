@@ -12,7 +12,7 @@
  * deadlines, spill-backed output and background reads stay in the shipped
  * implementation; this module owns argv, UCRT64 environment, the private
  * namespace request, runtime verification and sandbox result classification.
- * @module dsh-bash-ucrt64
+ * @module dsh-bash-ucrt64/executor
  */
 
 import { createHash } from 'node:crypto'
@@ -24,10 +24,10 @@ import { SandboxUnavailableError, classifyRunnerFailure, isRunnerSpawnFailure } 
 import { ENVIRONMENT_SECTION, describeShellEnvironment } from './prompt.js'
 
 /** Default MSYS2 UCRT64 shell; a confining argv[0] must be an absolute path. */
-export const DEFAULT_BASH_PATH = 'D:\\codex\\msys2-dsh-fresh\\usr\\bin\\bash.exe'
+export const DEFAULT_BASH_PATH = 'C:\\msys64\\usr\\bin\\bash.exe'
 
 /** Default MSYS2 installation root. */
-export const DEFAULT_MSYS2_ROOT = 'D:\\codex\\msys2-dsh-fresh'
+export const DEFAULT_MSYS2_ROOT = 'C:\\msys64'
 
 /** Marker every DSH-patched msys-2.0.dll contains; an unpatched one does not. */
 const PATCHED_RUNTIME_MARKER = Buffer.from('DSH namespace marker')

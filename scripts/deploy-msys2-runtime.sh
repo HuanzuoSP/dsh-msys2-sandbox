@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Deploy the freshly built patched MSYS2 runtime into the isolated DSH install.
+# Deploy the freshly built patched MSYS2 runtime into an isolated MSYS2 root.
 #
-#   bash scripts/deploy-msys2-runtime.sh [--root <path>] [--package <file>] [--dry-run] [--force]
+#   bash scripts/deploy-msys2-runtime.sh --root <path> [--build-root <path>] [--package <file>] [--dry-run] [--force]
+#   (or set DSH_MSYS2_RUNTIME_ROOT / DSH_MSYS2_RUNTIME_BUILD_ROOT)
 #
 # Pick up the newest msys2-runtime-*.pkg.tar.zst produced by
 # `bash scripts/xmake-msys2-runtime.sh`, extract only usr/bin/msys-2.0.dll and
@@ -13,16 +14,16 @@
 set -euo pipefail
 
 usage() {
-  sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 runtime_root="$repo_root/scripts/msys2-runtime"
-package_dir="$runtime_root/build/runtime-package/msys2-runtime"
 maintained_patch="$runtime_root/0001-dsh-private-object-namespace.patch"
 patch_name="0048-DSH-use-private-object-namespace-for-MSYS2-runtime.patch"
 
-root="${DSH_MSYS2_RUNTIME_ROOT:-D:/codex/msys2-dsh-fresh}"
+root="${DSH_MSYS2_RUNTIME_ROOT:-}"
+build_root_override="${DSH_MSYS2_RUNTIME_BUILD_ROOT:-}"
 package_override=""
 dry_run=0
 force=0
@@ -34,10 +35,27 @@ while (($#)); do
       root="$2"
       shift 2
       ;;
+    --root=*)
+      root="${1#*=}"
+      shift
+      ;;
+    --build-root)
+      [[ $# -ge 2 ]] || { echo "--build-root needs a value" >&2; exit 64; }
+      build_root_override="$2"
+      shift 2
+      ;;
+    --build-root=*)
+      build_root_override="${1#*=}"
+      shift
+      ;;
     --package)
       [[ $# -ge 2 ]] || { echo "--package needs a value" >&2; exit 64; }
       package_override="$2"
       shift 2
+      ;;
+    --package=*)
+      package_override="${1#*=}"
+      shift
       ;;
     --dry-run)
       dry_run=1
@@ -59,6 +77,12 @@ while (($#)); do
   esac
 done
 
+build_root="${build_root_override:-$runtime_root/build}"
+if command -v cygpath >/dev/null 2>&1; then
+  build_root="$(cygpath -u "$build_root")"
+fi
+package_dir="$build_root/runtime-package/msys2-runtime"
+
 say() { printf '%s\n' "$*"; }
 fail() {
   printf 'ERROR: %s\n' "$*" >&2
@@ -71,6 +95,9 @@ fi
 
 [[ -f "$maintained_patch" ]] || fail "maintained patch not found: $maintained_patch"
 [[ -d "$package_dir" ]] || fail "build tree not found: $package_dir (run the build first)"
+if [[ -z "$root" ]]; then
+  fail "no isolated MSYS2 root given; pass --root <path> or set DSH_MSYS2_RUNTIME_ROOT"
+fi
 [[ -d "$root/usr/bin" ]] || fail "isolated root has no usr/bin: $root"
 
 # Never install into the MSYS2 root the script itself is running from.
@@ -96,9 +123,9 @@ if [[ -f "$built_patch" ]]; then
   if [[ "$got_hash" != "$want_hash" ]]; then
     say "build tree patch sha256:  $got_hash (STALE)"
     if ((force)); then
-      say "WARNING: continuing anyway because --force was given; the package may not contain the getenv fix."
+      say "WARNING: continuing anyway because --force was given; the package may not contain the current runtime patch."
     else
-      fail "the build tree still carries the old patch. Run scripts/xmake-msys2-runtime.sh (it re-syncs the recipe and the PKGBUILD checksum), rebuild, then deploy again. Use --force only for a deliberate old-binary deployment."
+      fail "the build tree carries a different patch. Run scripts/xmake-msys2-runtime.sh (it re-syncs the recipe and the PKGBUILD checksum), rebuild, then deploy again. Use --force only for a deliberate stale-binary deployment."
     fi
   else
     say "build tree patch sha256:  $got_hash (matches maintained patch)"

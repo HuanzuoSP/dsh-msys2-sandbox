@@ -17,28 +17,44 @@
   "scripts": {
     "test": "node --test --test-isolation=none"
   },
-  "main": "./index.js",
+  "main": "./host.js",
   "exports": {
-    ".": "./index.js",
+    ".": "./host.js",
+    "./executor": "./index.js",
     "./presets": "./presets.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./msys2-namespace": "./msys2-namespace.mjs"
   },
   "files": [
     "index.js",
+    "host.js",
     "presets.js",
     "preset-source.js",
     "preset-data.js",
+    "client.js",
     "prompt.js",
     "msys2-namespace.mjs",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "README.zh.md",
+    "docs/*.md",
     "patches/msys2-runtime/*.patch",
     "patches/msys2-runtime/README.md",
-    "scripts/smoke-test-ucrt64.sh"
+    "patches/dsh-core/*.patch",
+    "patches/dsh-core/README.md",
+    "scripts/smoke-test-ucrt64.sh",
+    "scripts/xmake-msys2-runtime.sh",
+    "scripts/deploy-msys2-runtime.sh",
+    "scripts/msys2_runtime.lua",
+    "scripts/msys2-runtime/*.patch",
+    "scripts/msys2-runtime/check-fork-pid.pl",
+    "scripts/msys2-runtime/object_namespace_probe.cpp",
+    "scripts/msys2-runtime/docs/*.md",
+    "xmake.lua"
   ],
   "engines": {
     "node": ">=22.12.0",
@@ -52,8 +68,14 @@
   },
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml",
-      "client": {}
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   }
 }

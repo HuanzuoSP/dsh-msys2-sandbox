@@ -1,8 +1,10 @@
-# DSH harness 0.3.0-rc.1：provider seam 移植记录
+# DSH harness 0.3.0-rc.1：provider 扩展点移植记录
+
+> 本文件是 0.3.0-rc.1 的移植记录。该 provider 扩展点补丁作为 active DSH runtime patch 位于 [`patches/dsh-core/0001-dsh-provider-seam.patch`](../patches/dsh-core/0001-dsh-provider-seam.patch)，并已确认可应用到 `0.3.0-rc.2` 的对应文件、继续保留在 provider 扩展点树中。应用说明见 [`patches/dsh-core/README.md`](../patches/dsh-core/README.md)。
 
 ## 目的与结论
 
-把 0.2.3-alpha.4 上已验证的 sandbox provider seam 移植到 `0.3.0-rc.1`，作为**升级候选**。当前运行版本仍是 0.2.3 树（`vendor/deepseek-harness` @ `224881dd`），本次不切换主干（方案 B：双轨）。
+把 0.2.3-alpha.4 上已验证的 sandbox provider 扩展点移植到 `0.3.0-rc.1`。记录写作时的运行版本仍是 0.2.3 树（`vendor/deepseek-harness` @ `224881dd`），本次不切换主干（方案 B：双轨）。
 
 ## 来源与目标
 
@@ -10,9 +12,9 @@
 | --- | --- |
 | 源提交 | `da0d9842`（0.2.3 上游）→ `224881dd`（本仓库两条提交） |
 | 改动规模 | 16 文件，+641/−16 |
-| 目标树 | `D:\codex\dsh-codex-agent\vendor\deepseek-harness-rc1-seam`（worktree） |
+| 目标树 | `<dsh-integration-repo>/vendor/<provider-extension-point-worktree>`（worktree） |
 | 目标基线 | `0.3.0-rc.1` 的 `bb6cdc38` |
-| 分支 | `dsh-provider-seam` |
+| 分支 | `<provider-extension-point-branch>` |
 | 提交 | `67501339 refactor(sandbox): port the private-namespace provider seam to 0.3.0-rc.1` |
 
 用 `git apply` 直接改写源码（不是 `git am` 的补丁提交）。文本层面 `git apply --check` 对 `bb6cdc38` 通过，无冲突。
@@ -46,9 +48,9 @@
 ## 回滚/清理
 
 ```bash
-# 放弃 rc.1 移植（保留 rc.1 原树）
-git -C D:/codex/dsh-codex-agent/vendor/deepseek-harness-0.3.0-rc.1 worktree remove ../deepseek-harness-rc1-seam --force
-git -C D:/codex/dsh-codex-agent/vendor/deepseek-harness-0.3.0-rc.1 branch -D dsh-provider-seam
+# 回滚 rc.1 移植（保留 rc.1 原树）
+git -C "$DSH_REPO/vendor/<baseline-worktree>" worktree remove ../<provider-extension-point-worktree> --force
+git -C "$DSH_REPO/vendor/<baseline-worktree>" branch -D <provider-extension-point-branch>
 ```
 
-注意：`git worktree list` 中 `deepseek-harness-0.3.0-rc.1` 自身显示为 detached/prunable，这是该目录原本的 worktree 注册状态；`vendor/deepseek-harness`（当前运行树）与 `deepseek-harness-rc1-seam`（移植分支）互不影响。
+注意：`git worktree list` 中基线 worktree 自身可能显示为 detached/prunable，这是该目录原本的 worktree 注册状态；上游树与移植 worktree 互不影响。

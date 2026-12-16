@@ -121,7 +121,10 @@ end
 
 local function build_runtime(project_root)
     local integration = path.join(project_root, "scripts", "msys2-runtime")
-    local build_root = path.join(integration, "build")
+    local build_root_override = os.getenv("DSH_MSYS2_RUNTIME_BUILD_ROOT")
+    local build_root = (build_root_override and build_root_override ~= "")
+        and path.absolute(build_root_override)
+        or path.join(integration, "build")
     local packages_repo = path.join(build_root, "MSYS2-packages")
     local recipe_root = path.join(build_root, "runtime-package")
     local package_dir = path.join(recipe_root, "msys2-runtime")
@@ -278,7 +281,7 @@ local function deploy_runtime(project_root)
     end
     local envs = {}
     for _, name in ipairs({"PATH", "MSYSTEM", "CHERE_INVOKING", "MSYS2_PATH_TYPE", "LC_ALL",
-        "DSH_MSYS2_RUNTIME_ROOT", "TMPDIR", "TMP", "TEMP"}) do
+        "DSH_MSYS2_RUNTIME_ROOT", "DSH_MSYS2_RUNTIME_BUILD_ROOT", "TMPDIR", "TMP", "TEMP"}) do
         envs[name] = os.getenv(name)
     end
     cprint("Deploying the patched runtime package:")

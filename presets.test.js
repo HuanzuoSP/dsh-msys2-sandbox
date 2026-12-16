@@ -30,8 +30,8 @@ const FIXTURE_YAML = `- insert:
 `
 
 const EXECUTOR_CONFIG = {
-  bashPath: 'D:\\msys2\\usr\\bin\\bash.exe',
-  msys2Root: 'D:\\msys2',
+  bashPath: 'C:\\msys64\\usr\\bin\\bash.exe',
+  msys2Root: 'C:\\msys64',
   expectedRuntimeSha256: '',
   diagnosticLog: '',
   promptSection: true,
@@ -40,7 +40,7 @@ const EXECUTOR_CONFIG = {
 
 function shippedFixture() {
   return {
-    path: 'D:\\fake\\presets\\standard.patch.yml',
+    path: 'C:\\fake\\presets\\standard.patch.yml',
     rows: [
       { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'hi' } },
       { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', disabled: { __jsExpr: "process.platform === 'win32'" } },
@@ -64,6 +64,7 @@ function makeRegistrationContext({ register } = {}) {
     cleanups: [],
     warnings: [],
     infos: [],
+    listeners: new Map(),
   }
   const shippedDir = writeFakeWebAppPackage()
   const registry = {
@@ -90,8 +91,27 @@ function makeRegistrationContext({ register } = {}) {
     get: (name) => (name === 'pluginPackages'
       ? { packageOf: () => ({ dir: shippedDir }) }
       : undefined),
+    on: (name, handler) => {
+      const handlers = state.listeners.get(name) ?? new Set()
+      handlers.add(handler)
+      state.listeners.set(name, handlers)
+      return () => {
+        handlers.delete(handler)
+      }
+    },
   }
-  return { ctx, state, shippedDir }
+  const emit = (name) => {
+    for (const handler of state.listeners.get(name) ?? []) handler()
+  }
+  return { ctx, state, shippedDir, emit }
+}
+
+async function waitFor(predicate) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error('timed out waiting for condition')
 }
 
 test('preset YAML keeps !!js nodes unevaluated and extracts standard plugin rows', () => {
@@ -209,6 +229,36 @@ test('registerPresets tolerates an already-registered preset id', async () => {
 
 test('apply calls the platform-aware registration entry and Config has defaults', async () => {
   const config = Config({})
-  assert.equal(config.bashPath.startsWith('D:\\'), true)
+  assert.equal(config.bashPath.get().startsWith('C:\\'), true)
+  assert.equal(config.msys2Root.get().startsWith('C:\\'), true)
   assert.equal(typeof apply, 'function')
+})
+
+test('registerPresets re-registers the preset when volatile path settings change', async () => {
+  const { ctx, state, emit } = makeRegistrationContext()
+  const live = { bashPath: 'C:\\msys64\\usr\\bin\\bash.exe', msys2Root: 'C:\\msys64' }
+  const config = {
+    bashPath: { get: () => live.bashPath },
+    msys2Root: { get: () => live.msys2Root },
+    expectedRuntimeSha256: '',
+    diagnosticLog: '',
+    promptSection: true,
+    denialSignatureAdditions: ['os error 5'],
+  }
+  await registerPresets(ctx, config, 'win32')
+  assert.equal(state.registered.length, 1)
+
+  live.bashPath = 'C:\\alt-msys64\\usr\\bin\\bash.exe'
+  live.msys2Root = 'C:\\alt-msys64'
+  emit('loader/volatile-update')
+  await waitFor(() => state.registered.length === 2)
+
+  const group = state.registered[1].plugins.find((row) => row.id === SHELL_GROUP_ID)
+  const executor = group.config.find((row) => row.id === 'bash-ucrt64')
+  assert.equal(executor.config.bashPath, live.bashPath)
+  assert.equal(executor.config.msys2Root, live.msys2Root)
+  assert.deepEqual(state.unregistered, ['bash-ucrt64'])
+
+  for (const dispose of state.cleanups) dispose()
+  assert.equal(state.unregistered.length, 2)
 })

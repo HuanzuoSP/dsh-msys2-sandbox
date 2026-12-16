@@ -1,13 +1,13 @@
-# Archived diagnostic logs
+# Diagnostic logs
 
 These are raw `$TMP/dsh-diag.log` files copied out of runs on the verified
 machine (DSH 0.2.3-alpha.4, `msys2-runtime-3.6.12-1`). Each DSH call gets a
 private `TMP` that is deleted when the call ends, so the files were copied inside
 the same command that produced them.
 
-The logs are **not** cleaned: they contain local paths and process IDs. They are
-kept because the write-up quotes them and because they show the debugging path,
-including the runs that ruled hypotheses out.
+The logs contain process IDs and run-specific markers but no local filesystem
+paths. They are kept because the write-up quotes them and because they show the
+debugging path, including the runs that ruled hypotheses out.
 
 ## Files
 

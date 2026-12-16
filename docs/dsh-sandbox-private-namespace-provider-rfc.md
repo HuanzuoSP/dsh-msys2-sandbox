@@ -5,7 +5,8 @@
 | 状态 | Implemented & verified end-to-end（2026-12-13，见 §13） |
 | 日期 | 2026-12-13 |
 | 范围 | `@deepseek-ai/dsh-sandbox-windows-acl`、`@deepseek-ai/dsh-sandbox-local`、`@deepseek-ai/dsh-sandbox`、插件 `bash-ucrt64` |
-| 关联 | [补丁代码分析](../../../scripts/msys2-runtime/docs/msys2-private-namespace-code-analysis.md)、[DSH 侧适配](../../../scripts/msys2-runtime/docs/msys2-private-namespace-dsh-side.md)、[过程记录](../../../scripts/msys2-runtime/docs/msys2-private-namespace-fixes.md) |
+| 实现补丁 | [patches/dsh-core/0001-dsh-provider-seam.patch](../patches/dsh-core/0001-dsh-provider-seam.patch) |
+| 关联 | [补丁代码分析](../scripts/msys2-runtime/docs/msys2-private-namespace-code-analysis.md)、[DSH 侧适配](../scripts/msys2-runtime/docs/msys2-private-namespace-dsh-side.md)、[过程记录](../scripts/msys2-runtime/docs/msys2-private-namespace-fixes.md) |
 
 ---
 
@@ -283,9 +284,9 @@ sequenceDiagram
 
 ## 12. 参考
 
-- [沙箱项目 README](../../../README.zh.md)
-- [补丁代码分析](../../../scripts/msys2-runtime/docs/msys2-private-namespace-code-analysis.md)
-- [DSH 侧适配](../../../scripts/msys2-runtime/docs/msys2-private-namespace-dsh-side.md)
+- [沙箱项目 README](../README.zh.md)
+- [补丁代码分析](../scripts/msys2-runtime/docs/msys2-private-namespace-code-analysis.md)
+- [DSH 侧适配](../scripts/msys2-runtime/docs/msys2-private-namespace-dsh-side.md)
 - `packages/sandbox/sandbox-windows-acl/src/{index.ts,runner.ts,token.ts}`
 - `packages/sandbox/sandbox-local/src/index.ts`（`windowsAclRunnerArgv`）
 
